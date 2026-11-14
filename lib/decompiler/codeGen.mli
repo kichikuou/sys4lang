@@ -14,39 +14,15 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  *)
 
-open Loc
+open Decompiled
 
 val format_float : float -> string
 val escape_dq : string -> string
-
-type variable = {
-  v : Ain.Variable.t;
-  dims : Ast.expr list;
-  initval : Ast.expr option;
-}
-
-val from_ain_variable : Ain.Variable.t -> variable
-
-type function_t = {
-  func : Ain.Function.t;
-  struc : Ain.Struct.t option;
-  name : string;
-  body : Ast.statement loc;
-  lambdas : function_t list;
-}
-
-type struct_t = {
-  struc : Ain.Struct.t;
-  mutable members : variable list;
-  mutable methods : function_t list;
-  mutable initval_lambdas : function_t list;
-}
 
 type debug_info
 
 val create_debug_info : unit -> debug_info
 
-type enum_t = { name : string; mutable values : (string * int32) list }
 type project_t = { name : string; output_dir : string; ain_minor_version : int }
 
 class code_printer :

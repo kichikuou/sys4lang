@@ -15,12 +15,12 @@
  *)
 
 type decompiled_ain = {
-  structs : CodeGen.struct_t array;
-  globals : CodeGen.variable list;
-  global_lambdas : CodeGen.function_t list;
-  enums : CodeGen.enum_t array;
+  structs : Decompiled.struct_t array;
+  globals : Decompiled.variable list;
+  global_lambdas : Decompiled.function_t list;
+  enums : Decompiled.enum_t array;
   hll_types : HllTypes.t;
-  srcs : (string * CodeGen.function_t list) list;
+  srcs : (string * Decompiled.function_t list) list;
   ain_minor_version : int;
 }
 

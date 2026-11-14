@@ -20,34 +20,7 @@ open Loc
 open Type
 open Ast
 open Instructions
-
-type variable = {
-  v : Ain.Variable.t;
-  dims : Ast.expr list;
-  initval : Ast.expr option;
-}
-
-let from_ain_variable (v : Ain.Variable.t) =
-  let initval =
-    Option.map v.init_val ~f:(function
-      | Ain.Variable.Int n -> (
-          match v.type_ with
-          | Bool -> UnaryOp (ITOB, Number n)
-          | Ref _ -> Load (Var (GlobalPage, Ain.ain.glob.(Int32.to_int_exn n)))
-          | _ -> Number n)
-      | String s -> String s
-      | Float f -> Float f
-      | Void -> Null)
-  in
-  { v; dims = []; initval }
-
-type function_t = {
-  func : Ain.Function.t;
-  struc : Ain.Struct.t option;
-  name : string;
-  body : Ast.statement loc;
-  lambdas : function_t list;
-}
+open Decompiled
 
 let lambda_context lambdas =
   {
@@ -57,15 +30,6 @@ let lambda_context lambdas =
     body = { txt = Block []; addr = -1; end_addr = -1 };
     lambdas;
   }
-
-type struct_t = {
-  struc : Ain.Struct.t;
-  mutable members : variable list;
-  mutable methods : function_t list;
-  mutable initval_lambdas : function_t list;
-}
-
-type enum_t = { name : string; mutable values : (string * int32) list }
 
 type op_prec =
   | PREC_COMMA

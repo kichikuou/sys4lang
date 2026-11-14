@@ -136,7 +136,7 @@ let rec decompile_function ~hll_types ~lambdas (f : CodeSection.function_t) =
     collect_lambdas lambdas f body
     |> List.map ~f:(decompile_function ~hll_types ~lambdas)
   in
-  CodeGen.{ func = f.func; struc; name = f.name; body; lambdas }
+  Decompiled.{ func = f.func; struc; name = f.name; body; lambdas }
 
 let rec inspect_function (f : CodeSection.function_t) ~lambdas ~print_addr =
   let struc = match f.owner with Some (Struct s) -> Some s | _ -> None in
@@ -160,18 +160,20 @@ let rec inspect_function (f : CodeSection.function_t) ~lambdas ~print_addr =
     collect_lambdas lambdas f body
     |> List.map ~f:(inspect_function ~lambdas ~print_addr)
   in
-  let func = CodeGen.{ func = f.func; struc; name = f.name; body; lambdas } in
+  let func =
+    Decompiled.{ func = f.func; struc; name = f.name; body; lambdas }
+  in
   printer#print_function func;
   Stdio.printf "\nDecompiled code:\n%s\n" (Buffer.contents printer#get_buffer);
   func
 
 let to_variable_list vars =
-  List.map (Array.to_list vars) ~f:CodeGen.from_ain_variable
+  List.map (Array.to_list vars) ~f:Decompiled.from_ain_variable
 
 type analyzed_initializer_function = {
   is_empty : bool;
   vtable : int array option;
-  vars : CodeGen.variable list;
+  vars : Decompiled.variable list;
 }
 
 let analyze_initializer_function stmt vars =
@@ -228,7 +230,7 @@ let analyze_initializer_function stmt vars =
     is_empty = List.is_empty stmts;
     vars =
       List.map (Array.to_list vars) ~f:(fun v ->
-          let var = CodeGen.from_ain_variable v in
+          let var = Decompiled.from_ain_variable v in
           {
             var with
             dims =
@@ -256,12 +258,12 @@ let extract_enum_values = function
   | _ -> failwith "unexpected statement in enum stringifier"
 
 type decompiled_ain = {
-  structs : CodeGen.struct_t array;
-  globals : CodeGen.variable list;
-  global_lambdas : CodeGen.function_t list;
-  enums : CodeGen.enum_t array;
+  structs : Decompiled.struct_t array;
+  globals : Decompiled.variable list;
+  global_lambdas : Decompiled.function_t list;
+  enums : Decompiled.enum_t array;
   hll_types : HllTypes.t;
-  srcs : (string * CodeGen.function_t list) list;
+  srcs : (string * Decompiled.function_t list) list;
   ain_minor_version : int;
 }
 
@@ -282,7 +284,7 @@ let determine_ain_minor_version code =
   else if has_sh_localref code then 20
   else 30
 
-let is_rance7_bad_function (f : CodeGen.function_t) =
+let is_rance7_bad_function (f : Decompiled.function_t) =
   match f with
   | {
       struc = Some {name = "tagBusho"; _};
@@ -292,8 +294,8 @@ let is_rance7_bad_function (f : CodeGen.function_t) =
   | _ -> false
 [@@ocamlformat "disable"]
 
-let process_generated_constructors ~hll_types (structs : CodeGen.struct_t array)
-    (parsed : CodeSection.t) =
+let process_generated_constructors ~hll_types
+    (structs : Decompiled.struct_t array) (parsed : CodeSection.t) =
   {
     parsed with
     files =
@@ -378,7 +380,7 @@ let synthesize_scenario_labels code srcs =
         in
         let body = { txt = Ast.Block [ call ]; addr; end_addr = addr } in
         let f =
-          CodeGen.
+          Decompiled.
             {
               func = label_func;
               struc = None;
@@ -391,7 +393,7 @@ let synthesize_scenario_labels code srcs =
     let srcs =
       List.map srcs ~f:(fun (fname, funcs) ->
           let funcs =
-            List.concat_map funcs ~f:(fun (func : CodeGen.function_t) ->
+            List.concat_map funcs ~f:(fun (func : Decompiled.function_t) ->
                 match Hashtbl.find labels_by_func func.func.id with
                 | Some labels ->
                     Hashtbl.remove labels_by_func func.func.id;
@@ -413,7 +415,7 @@ let decompile ~move_to_original_file ~continue_on_error =
   Ain.ain.ifthen_optimized <- Instructions.detect_ifthen_optimization code;
   let structs =
     Array.map Ain.ain.strt ~f:(fun struc ->
-        CodeGen.
+        Decompiled.
           {
             struc;
             members = to_variable_list struc.members;
@@ -432,7 +434,7 @@ let decompile ~move_to_original_file ~continue_on_error =
     |> process_generated_constructors ~hll_types structs
   in
   let enums =
-    Array.map Ain.ain.enum ~f:(fun name -> CodeGen.{ name; values = [] })
+    Array.map Ain.ain.enum ~f:(fun name -> Decompiled.{ name; values = [] })
   in
   let globals = ref (to_variable_list Ain.ain.glob) in
   let srcs =
@@ -495,7 +497,7 @@ let inspect funcname ~print_addr =
   Ain.ain.ifthen_optimized <- Instructions.detect_ifthen_optimization code;
   let structs =
     Array.map Ain.ain.strt ~f:(fun struc ->
-        CodeGen.
+        Decompiled.
           {
             struc;
             members = to_variable_list struc.members;
