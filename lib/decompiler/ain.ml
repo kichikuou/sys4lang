@@ -154,6 +154,11 @@ module Function = struct
     let capture = br.context.version >= 11 && BR.bool br in
     let crc = if br.context.version > 1 then BR.i32 br else 0l in
     let vars = read_array br nr_vars Variable.read in
+    (* The second slot of a two-slot parameter is a void variable. *)
+    let nr_params =
+      Array.count (Array.sub vars ~pos:0 ~len:nr_args) ~f:(fun v ->
+          match v.type_ with Void -> false | _ -> true)
+    in
     let kind =
       if is_label then Label
       else if String.is_substring name ~substring:"<lambda :" then Lambda
@@ -162,7 +167,7 @@ module Function = struct
       else
         let accessor suffix =
           if
-            nr_args = 1
+            nr_params = 1
             && phys_equal return_type Void
             && String.is_suffix name ~suffix
           then Some (String.chop_suffix_exn name ~suffix)

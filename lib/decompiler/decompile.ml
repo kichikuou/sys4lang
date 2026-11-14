@@ -466,15 +466,21 @@ let decompile ~move_to_original_file ~continue_on_error =
                 else (
                   if not (phys_equal f.func.kind Lambda) then
                     s.methods <- f :: s.methods;
-                  (* The class declaration has the bodies of accessors. *)
-                  if not (ClassDecl.is_accessor f) then
+                  (* The class declaration has the bodies of accessors and
+                     hooks. *)
+                  if not (ClassDecl.in_class_decl f) then
                     decompiled_funcs := f :: !decompiled_funcs)
             | { owner = None; name = "0"; _ } ->
                 globals :=
                   (analyze_initializer_function f.body Ain.ain.glob).vars;
                 global_lambdas := f.lambdas
             | { owner = None; name = "NULL"; _ } -> ()
-            | _ -> decompiled_funcs := f :: !decompiled_funcs
+            | _ ->
+                Option.iter (ClassDecl.static_method f.func)
+                  ~f:(fun (struc, _) ->
+                    let s = structs.(struc.id) in
+                    s.methods <- f :: s.methods);
+                decompiled_funcs := f :: !decompiled_funcs
           with e ->
             Stdio.eprintf "Error while decompiling function %s\n" func.func.name;
             if continue_on_error then Stdio.eprintf "%s\n" (Exn.to_string e)
@@ -545,7 +551,9 @@ let export ~print_addr decompiled ain_path write_to_file =
           if List.is_empty struc.struc.implementers then
             pr#print_class_decl
               (ClassDecl.restore decompiled.setter_calls struc)
-          else pr#print_interface_decl struc;
+          else
+            pr#print_interface_decl
+              (ClassDecl.Interface.restore decompiled.setter_calls struc);
           pr#print_newline);
       Array.iter decompiled.enums ~f:(fun enum ->
           pr#print_enum_decl enum;

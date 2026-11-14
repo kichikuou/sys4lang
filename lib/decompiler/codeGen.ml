@@ -107,6 +107,20 @@ let strip_class_name s =
 let member_name (v : Ain.Variable.t) =
   Option.value (ClassDecl.event_name v) ~default:v.name
 
+let accessor_keyword : ClassDecl.accessor_kind -> string = function
+  | Get -> "get"
+  | Set -> "set"
+  | Add -> "add"
+  | Remove -> "remove"
+
+(* "get; set;" for the accessors without bodies. *)
+let accessor_declarations kinds =
+  List.filter
+    [ ClassDecl.Get; Set; Add; Remove ]
+    ~f:(List.mem kinds ~equal:Poly.equal)
+  |> List.map ~f:(fun k -> accessor_keyword k ^ ";")
+  |> String.concat ~sep:" "
+
 (* strip_qualifiers "a::b::c" returns "c" *)
 let strip_qualifiers name =
   match String.rindex name ':' with
@@ -240,6 +254,10 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
     val mutable line = 1
     val mutable indent = 0
     val current_function = Stack.create ()
+
+    (* The property whose hook is being printed. In a hook, the name of the
+       property refers to its backing field. *)
+    val mutable hook_property = None
     method get_buffer = out
 
     method print_newline =
@@ -264,7 +282,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
     method private pr_lvalue prec out lval =
       match lval with
       | NullPlace -> print_string out "NULL"
-      | Var (StructPage, var) -> bprintf out "this.%s" (member_name var)
+      | Var (StructPage, var) -> bprintf out "this.%s" (self#member_name var)
       | Var (_, var) -> print_string out var.name
       | Elem (array, index) ->
           bprintf out "%a[%a]"
@@ -273,7 +291,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       | Member (obj, memb) ->
           bprintf out "%a.%s"
             (self#pr_expr (prec_value PREC_DOT))
-            obj (member_name memb)
+            obj (self#member_name memb)
       | Pointee e -> self#pr_expr (prec_value PREC_DOT) out e
       | Slot _ as lval ->
           failwith ("pr_lvalue: unresolved Slot " ^ show_lvalue lval)
@@ -284,6 +302,11 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           | Prefix -> bprintf out "%s%a" op.sym (self#pr_lvalue prec) lval
           | Postfix -> bprintf out "%a%s" (self#pr_lvalue prec) lval op.sym);
           close_paren prec op.prec out
+
+    method private member_name (v : Ain.Variable.t) =
+      match hook_property with
+      | Some name when String.equal v.name ("<" ^ name ^ ">") -> name
+      | _ -> member_name v
 
     method private pr_expr ?parent_op prec out =
       function
@@ -725,56 +748,33 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       (* Default arguments of a method are allowed only in its class
          declaration. *)
       let pr_param =
-        match func.struc with
-        | Some _ -> self#pr_vardecl
-        | None -> self#pr_param
+        if
+          Option.is_some func.struc
+          || Option.is_some (ClassDecl.static_method func.func)
+        then self#pr_vardecl
+        else self#pr_param
       in
       bprintf out "(%a)" (pr_param_list pr_param) (Ain.Function.args func.func);
       if as_lambda then bprintf out " => %a " self#pr_type return_type
       else self#print_newline
 
-    method print_interface_decl (struc : struct_t) =
-      self#println "interface %s {" struc.struc.name;
-      (* Reconstruct interface methods by finding common signatures across all
-         implementing structs' vtables. *)
-      let vtables =
-        List.map struc.struc.implementers
-          ~f:(fun { struct_type; vtable_offset } ->
-            (Ain.ain.strt.(struct_type).vtable, vtable_offset))
-      in
-      let compare (f : Ain.Function.t) (f' : Ain.Function.t) =
-        String.equal (strip_class_name f.name) (strip_class_name f'.name)
-        && Poly.(f.return_type = f'.return_type)
-        && f.nr_args = f'.nr_args
-        &&
-        let rec loop i =
-          if i >= f.nr_args then true
-          else Poly.(f.vars.(i).type_ = f'.vars.(i).type_) && loop (i + 1)
-        in
-        loop 0
-      in
-      let rec loop i =
-        match vtables with
-        | (vtbl, offset) :: rest when offset + i < Array.length vtbl ->
-            let func = Ain.ain.func.(vtbl.(offset + i)) in
-            if
-              List.for_all rest ~f:(fun (vtbl', offset') ->
-                  offset' + i < Array.length vtbl'
-                  &&
-                  let func' = Ain.ain.func.(vtbl'.(offset' + i)) in
-                  compare func func')
-            then (
+    method print_interface_decl (decl : ClassDecl.Interface.t) =
+      self#println "interface %s {" decl.struc.struc.name;
+      self#with_indent (fun () ->
+          List.iter decl.members ~f:(fun m ->
               self#print_indent;
-              bprintf out "%a %s" self#pr_type func.return_type
-                (strip_class_name func.name);
-              self#println "(%a);"
-                (pr_param_list self#pr_vardecl)
-                (Ain.Function.args func);
-              loop (i + 1))
-            else ()
-        | _ -> ()
-      in
-      self#with_indent (fun () -> loop 0);
+              match m with
+              | Method func ->
+                  bprintf out "%a %s" self#pr_type func.return_type
+                    (strip_class_name func.name);
+                  self#println "(%a);"
+                    (pr_param_list self#pr_vardecl)
+                    (Ain.Function.args func)
+              | Property { name; type_; accessors } ->
+                  self#println "%a %s { %s }" self#pr_type type_ name
+                    (accessor_declarations accessors)
+              | Event { name; type_ } ->
+                  self#println "event %a %s;" self#pr_type type_ name));
       self#println "};"
 
     method print_class_decl (decl : ClassDecl.t) =
@@ -789,17 +789,19 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           (Array.to_list struc.struc.interfaces));
       self#println " {";
       self#println "public:";
-      let print_member : ClassDecl.member -> unit = function
+      let print_member (m : ClassDecl.member) =
+        self#print_indent;
+        Option.iter (ClassDecl.member_name2 m) ~f:(fun name2 ->
+            bprintf out "[name2(\"%s\")] " (escape_dq name2));
+        match m with
         | Field v ->
-            self#print_indent;
             self#pr_vardecl out v.v;
             pr_array_dims out v.dims;
             Option.iter v.initval ~f:(fun e ->
                 bprintf out " = %a" (self#pr_expr 0) e);
             self#println ";"
         | Event (name, v) ->
-            self#print_indent;
-            self#println "event %a %s;" self#pr_type v.type_ name
+            self#println "event %a %s;" self#pr_type v.v.type_ name
         | Property p -> self#print_property p
       in
       (* A blank line separates the member variables from the events and the
@@ -821,12 +823,16 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       let print_methods () =
         List.iter decl.methods ~f:(fun func ->
             self#print_indent;
-            if String.equal func.name "0" then
-              bprintf out "%s" (strip_qualifiers struc.struc.name)
-            else if String.equal func.name "1" then
-              bprintf out "~%s" (strip_qualifiers struc.struc.name)
-            else
-              bprintf out "%a %s" self#pr_type func.func.return_type func.name;
+            (match ClassDecl.static_method func.func with
+            | Some (_, name) ->
+                bprintf out "static %a %s" self#pr_type func.func.return_type
+                  name
+            | None when String.equal func.name "0" ->
+                bprintf out "%s" (strip_qualifiers struc.struc.name)
+            | None when String.equal func.name "1" ->
+                bprintf out "~%s" (strip_qualifiers struc.struc.name)
+            | None ->
+                bprintf out "%a %s" self#pr_type func.func.return_type func.name);
             self#println "(%a);"
               (pr_param_list self#pr_param)
               (Ain.Function.args func.func))
@@ -840,39 +846,56 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           print_methods ());
       self#println "};"
 
-    method private print_property (p : ClassDecl.property) =
-      let keyword : ClassDecl.accessor_kind -> string = function
-        | Get -> "get"
-        | Set -> "set"
-        | Add -> "add"
-        | Remove -> "remove"
-      in
+    (* The braces and the statements of an accessor or a hook, after its
+       keyword. *)
+    method private print_part_body keyword (func : function_t) =
       self#print_indent;
+      bprintf out "%s " keyword;
+      self#print_body ~inline:true func;
+      self#print_newline
+
+    method private print_property (p : ClassDecl.property) =
+      let hook_keyword : ClassDecl.hook_kind -> string = function
+        | Preset -> "preset"
+        | Postset -> "postset"
+        | Post -> "post"
+      in
       if p.is_event then print_string out "event ";
       bprintf out "%a %s {" self#pr_type p.type_ p.name;
-      match p.accessors with
-      | Auto kinds ->
-          List.iter [ ClassDecl.Get; Set; Add; Remove ] ~f:(fun k ->
-              if List.mem kinds k ~equal:Poly.equal then
-                bprintf out " %s;" (keyword k));
-          self#println " }"
-      | Bodies accessors ->
+      (match (p.accessors, p.hooks) with
+      | Auto kinds, [] -> bprintf out " %s }" (accessor_declarations kinds)
+      | accessors, hooks ->
           self#print_newline;
           self#with_indent (fun () ->
-              List.iter accessors ~f:(fun (k, func) ->
-                  self#print_indent;
-                  bprintf out "%s " (keyword k);
-                  self#print_body ~inline:true func;
-                  self#print_newline));
+              (match accessors with
+              | Auto kinds ->
+                  (* An event with the hook post has the accessors add and
+                     remove without their declaration. *)
+                  if not p.is_event then (
+                    self#print_indent;
+                    self#println "%s" (accessor_declarations kinds))
+              | Bodies accessors ->
+                  List.iter accessors ~f:(fun (k, func) ->
+                      self#print_part_body (accessor_keyword k) func));
+              hook_property <- Some p.name;
+              List.iter hooks ~f:(fun (k, func) ->
+                  self#print_part_body (hook_keyword k) func);
+              hook_property <- None);
           self#print_indent;
-          self#println "}"
+          print_string out "}");
+      (match p.backing_field with
+      | Some { initval = Some e; _ } -> bprintf out " = %a;" (self#pr_expr 0) e
+      | _ -> ());
+      self#print_newline
 
     method print_enum_decl (enum : enum_t) =
       self#println "enum %s {" enum.name;
       self#with_indent (fun () ->
-          List.iter enum.values ~f:(fun (name, i) ->
+          List.iteri enum.values ~f:(fun i (name, n) ->
+              if i > 0 then self#println ",";
               self#print_indent;
-              self#println "%s = %ld," name i));
+              bprintf out "%s = %ld" name n);
+          if not (List.is_empty enum.values) then self#print_newline);
       self#println "};"
 
     method print_functype_decl keyword (ft : Ain.FuncType.t) =
@@ -884,6 +907,11 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
         | args -> self#println "(%a);" (pr_param_list self#pr_vartype) args)
 
     method print_globals (globals : variable list) (lambdas : function_t list) =
+      (* The second slot of a two-slot variable is a void variable. *)
+      let globals =
+        List.filter globals ~f:(fun v ->
+            match v.v.type_ with Void -> false | _ -> true)
+      in
       let groups =
         List.group globals ~break:(fun a b ->
             a.v.group_index <> b.v.group_index)
@@ -891,6 +919,8 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       let print_group =
         List.iter ~f:(fun (v : variable) ->
             self#print_indent;
+            Option.iter (ClassDecl.name2 v.v) ~f:(fun name2 ->
+                bprintf out "[name2(\"%s\")] " (escape_dq name2));
             self#pr_vardecl out v.v;
             pr_array_dims out v.dims;
             Option.iter v.initval ~f:(fun e ->
