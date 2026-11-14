@@ -461,6 +461,35 @@ let pop_args ctx vartypes =
   in
   aux [] (List.rev vartypes)
 
+(* The declaration of a struct variable in AIN v12, after PUSHLOCALPAGE. It
+   releases the old object and creates a new one:
+     PUSH var; DUP2; REF; DELETE; DUP2; NEW s, -1; ASSIGN; POP
+   Then POP; POP ends a declaration without an initializer, and REF starts the
+   copy of the value of an initializer to the new object. The same code
+   without the release is an assignment of a new object. *)
+let struct_declaration ctx =
+  match ctx.instructions with
+  | { txt = PUSH slot; _ }
+    :: { txt = DUP2; _ }
+    :: { txt = REF; _ }
+    :: { txt = DELETE; _ }
+    :: { txt = DUP2; _ }
+    :: { txt = NEW (struc, -1); _ }
+    :: { txt = ASSIGN; _ }
+    :: { txt = POP; _ }
+    :: rest
+    when Ain.ain.vers >= 12 && List.is_empty ctx.stack -> (
+      match ctx.func.vars.(Int32.to_int_exn slot) with
+      | { type_ = Struct s; _ } as v when s = struc -> (
+          let e = New { struc; func = -1; args = [] } in
+          match rest with
+          | { txt = POP; _ } :: { txt = POP; _ } :: _ ->
+              Some (v, e, `No_initializer)
+          | { txt = REF; _ } :: _ -> Some (v, e, `Initializer slot)
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
+
 let new_ ctx struc func =
   if Ain.ain.vers < 11 then
     update_stack ctx (function
@@ -655,34 +684,6 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
               Number -1l )
           when Ain.ain.vers >= 12 ->
             (* .LOCALDELETE, ignore *) ()
-        | AssignOp
-            ( ASSIGN,
-              Var (LocalPage, ({ type_ = Struct s; _ } as var)),
-              (New { struc; func = -1; args = [] } as e) )
-          when s = struc
-               &&
-               match ctx.instructions with
-               | { txt = REF; _ } :: _ -> true
-               | _ -> false ->
-            (* The declaration of a struct variable with an initializer
-               creates the object and copies the value of the initializer to
-               it. *)
-            emit_statement ctx (VarDecl (var, Some (ASSIGN, e)))
-        | AssignOp
-            ( ASSIGN,
-              Var (LocalPage, { type_ = Struct s; _ }),
-              New { struc; func = -1; args = [] } ) as e
-          when Ain.ain.vers >= 12 && s = struc
-               &&
-               match (ctx.stack, ctx.instructions) with
-               | [ _; _ ], { txt = POP; _ } :: { txt = POP; _ } :: _ -> true
-               | _ -> false ->
-            (* The declaration of a struct variable without an initializer
-               ends with two POPs that discard the location of the
-               variable. *)
-            ctx.stack <- [];
-            ctx.instructions <- List.drop ctx.instructions 2;
-            emit_statement ctx (Expression e)
         | Option obj ->
             (* The marker of a null-conditional chain whose value is discarded
                next: obj?.f(); *)
@@ -749,7 +750,19 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
           | stack -> unexpected_stack "SWAP" stack)
     (* --- Variables --- *)
     | PUSHGLOBALPAGE -> push ctx (Page GlobalPage)
-    | PUSHLOCALPAGE -> push ctx (Page LocalPage)
+    | PUSHLOCALPAGE -> (
+        match struct_declaration ctx with
+        | Some (v, e, `No_initializer) ->
+            ctx.instructions <- List.drop ctx.instructions 10;
+            emit_statement ctx
+              (Expression (AssignOp (ASSIGN, Var (LocalPage, v), e)))
+        | Some (v, e, `Initializer slot) ->
+            (* The code continues with REF, the value, and SR_ASSIGN. *)
+            ctx.instructions <- List.drop ctx.instructions 8;
+            emit_statement ctx (VarDecl (v, Some (ASSIGN, e)));
+            push ctx (Page LocalPage);
+            push ctx (Number slot)
+        | None -> push ctx (Page LocalPage))
     | PUSHSTRUCTPAGE ->
         (* A new value, so that phys_equal tells whether two values on the
            stack are copies of one value. *)

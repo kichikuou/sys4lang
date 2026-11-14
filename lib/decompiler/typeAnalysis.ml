@@ -224,10 +224,13 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           | obj', (Struct sno | Ref (Struct sno)) ->
               let struc = Ain.ain.strt.(sno) in
               let n = Int32.to_int_exn n in
+              (* A variable declared with interface holds an object of
+                 its own class, with the vtable offset 0. *)
               if
                 not
-                  (Array.exists struc.interfaces ~f:(fun i ->
-                       i.struct_type = iface && i.vtable_offset = n))
+                  ((sno = iface && n = 0)
+                  || Array.exists struc.interfaces ~f:(fun i ->
+                      i.struct_type = iface && i.vtable_offset = n))
               then
                 Printf.failwithf
                   "analyze_interface_value: %s cannot be converted to %s"
@@ -266,6 +269,8 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           | Char, _ -> (Character n, Char)
           | Ref _, -1l -> (Null, Ref Any)
           | IFace _, -1l -> (Null, expected)
+          (* In AIN v12, a variable of a struct or an array can be NULL. *)
+          | (Array _ | Struct _), -1l when Ain.ain.vers >= 12 -> (Null, expected)
           | (FuncType _ as f), 0l -> (Null, f)
           | (FuncType ftv as f), n ->
               let func = Ain.ain.func.(Int32.to_int_exn n) in
@@ -556,8 +561,6 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       let expected_literal_type other_ty =
         match (insn, other_ty) with
         | (LT | GT | LTE | GTE), Bool -> Int
-        (* The default of an object is NULL. *)
-        | PSEUDO_NULL_COALESCE, (Struct _ | Array _) -> Ref other_ty
         | _ -> other_ty
       in
       (* If either side is a numeric literal, match it to the other side's type. *)

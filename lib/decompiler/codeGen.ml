@@ -641,12 +641,16 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       bprintf out "%a" self#pr_type arg.type_
 
     method private pr_vardecl out (arg : Ain.Variable.t) =
-      match arg.type_ with
+      bprintf out "%a %s" self#pr_type arg.type_ (variable_name arg)
+
+    (* The declaration of a local variable. *)
+    method private pr_local_decl out (v : Ain.Variable.t) =
+      match v.type_ with
       | IFace s when List.is_empty Ain.ain.strt.(s).implementers ->
           (* A variable that refers to an object of a class through an
              interface. *)
-          bprintf out "interface %s" (variable_name arg)
-      | t -> bprintf out "%a %s" self#pr_type t (variable_name arg)
+          bprintf out "interface %s" (variable_name v)
+      | _ -> self#pr_vardecl out v
 
     method private pr_param out (arg : Ain.Variable.t) =
       self#pr_vardecl out arg;
@@ -748,7 +752,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             self#println "goto label%d;" label
         | VarDecl (var, None) ->
             self#addr_and_indent stmt.addr;
-            self#println "%a;" self#pr_vardecl var
+            self#println "%a;" self#pr_local_decl var
         | VarDecl (var, Some (_, Call (Builtin (A_ALLOC, _), dims))) ->
             self#addr_and_indent stmt.addr;
             self#println "%a%a;" self#pr_vardecl var
@@ -757,7 +761,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
         | VarDecl (var, Some (insn, e)) ->
             let op = operator insn in
             self#addr_and_indent stmt.addr;
-            self#println "%a = %a;" self#pr_vardecl var
+            self#println "%a = %a;" self#pr_local_decl var
               (self#pr_expr ~parent_op:op op.rprec)
               e
         | IfElse (expr, stmt1, stmt2) -> (

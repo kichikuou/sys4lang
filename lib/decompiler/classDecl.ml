@@ -164,10 +164,10 @@ let is_auto_setter name ~preset ~postset (setter : function_t) =
   | Some [ s ], None -> is_assignment s
   | Some [ VarDecl (tmp, Some (_, e)); s; call ], Some _ ->
       is_backing_field name e && is_assignment s && is_postset_call tmp call
-  (* T tmp = new T; tmp = this.<P>; for a struct T *)
+  (* T tmp; tmp = this.<P>; for a struct T *)
   | ( Some
         [
-          VarDecl (tmp, Some (_, New _));
+          VarDecl (tmp, None);
           Expression (AssignOp (_, Var (LocalPage, tmp'), e));
           s;
           call;

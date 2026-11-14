@@ -521,6 +521,23 @@ let recognize_foreach stmt =
   in
   map_block stmt ~f:(fun stmts -> reduce [] stmts)
 
+(* True if [e] is an interface. The code of a comparison of an interface with
+   NULL can have a NOT that the source does not have. A comparison of
+   references has a NOT only if the source has it: !(a === b) and a !== b are
+   different code. *)
+let rec is_interface_value = function
+  | InterfaceCast _ -> true
+  | Option e -> is_interface_value e
+  | Call
+      ( ( Function { return_type = IFace _; _ }
+        | Method (_, { return_type = IFace _; _ }) ),
+        _ )
+  | AssignOp (_, Var (_, { type_ = IFace _; _ }), _)
+  | Load (Var (_, { type_ = IFace _; _ }) | Member (_, { type_ = IFace _; _ }))
+    ->
+      true
+  | _ -> false
+
 let simplify_boolean_expr stmt =
   if Ain.ain.vers < 6 then stmt
   else
@@ -531,8 +548,12 @@ let simplify_boolean_expr stmt =
       | UnaryOp (NOT, BinaryOp (LTE, e1, e2)) -> BinaryOp (GT, e1, e2)
       | UnaryOp (NOT, BinaryOp (EQUALE, e1, e2)) -> BinaryOp (NOTE, e1, e2)
       | UnaryOp (NOT, BinaryOp (NOTE, e1, e2)) -> BinaryOp (EQUALE, e1, e2)
-      | UnaryOp (NOT, BinaryOp (R_EQUALE, e1, e2)) -> BinaryOp (R_NOTE, e1, e2)
-      | UnaryOp (NOT, BinaryOp (R_NOTE, e1, e2)) -> BinaryOp (R_EQUALE, e1, e2)
+      | UnaryOp (NOT, BinaryOp (R_EQUALE, e1, e2))
+        when is_interface_value e1 || is_interface_value e2 ->
+          BinaryOp (R_NOTE, e1, e2)
+      | UnaryOp (NOT, BinaryOp (R_NOTE, e1, e2))
+        when is_interface_value e1 || is_interface_value e2 ->
+          BinaryOp (R_EQUALE, e1, e2)
       | BinaryOp (NOTE, e, Boolean false) -> e
       | expr -> expr)
 

@@ -504,3 +504,81 @@ let%expect_test "return var?.int_method() ?? 42;" =
        is_jump_target = false }
       ]
     |}]
+
+let%expect_test "declarations of struct variables in AIN v12" =
+  let vers = Ain.ain.vers in
+  Ain.ain.vers <- 12;
+  let open Instructions in
+  let localref n = [ PUSHLOCALPAGE; PUSH n ] in
+  let create n =
+    localref n @ [ DUP2; REF; DELETE; DUP2; NEW (0, -1); ASSIGN; POP ]
+  in
+  let copy_of n = localref n @ [ REF; A_REF; SR_ASSIGN ] in
+  let insns =
+    (* S var0; var0 = var3; *)
+    create 0l @ [ POP; POP ] @ localref 0l @ [ REF ] @ copy_of 3l @ [ DELETE ]
+    (* S var1 = var3; *)
+    @ create 1l
+    @ [ REF ] @ copy_of 3l @ [ DELETE ]
+    (* The code of a declaration without the release of the old value *)
+    @ localref 2l
+    @ [ DUP2; NEW (0, -1); ASSIGN; POP; REF ]
+    @ localref 3l
+    @ [ REF; SR_ASSIGN; POP; RETURN ]
+  in
+  let code =
+    List.mapi insns ~f:(fun i txt ->
+        { Loc.txt; addr = i * 2; end_addr = (i * 2) + 2 })
+  in
+  let vars =
+    Array.init 4 ~f:(fun i ->
+        Ain.Variable.
+          {
+            name = Printf.sprintf "var%d" i;
+            name2 = "";
+            type_ = Type.Struct 0;
+            init_val = None;
+            group_index = 0;
+          })
+  in
+  let f = make_function "testfunc" ~vars in
+  let func : CodeSection.function_t =
+    {
+      func = f;
+      name = "testfunc";
+      owner = None;
+      end_addr = List.length insns * 2;
+      code;
+      parent = None;
+    }
+  in
+  let name : Ast.expr -> string = function
+    | Load (Var (_, v)) -> v.name
+    | Copy (Load (Var (_, v))) -> "copy of " ^ v.name
+    | New _ -> "new"
+    | _ -> "other"
+  in
+  BasicBlock.create ~setter_calls:(SetterCalls.create ()) func
+  |> BasicBlock.generate_var_decls f
+  |> List.iter ~f:(fun (bb : BasicBlock.t) ->
+      List.iter
+        (List.rev (snd bb.code))
+        ~f:(fun (s : Ast.statement Loc.loc) ->
+          match s.txt with
+          | VarDecl (v, None) -> Stdio.printf "%s;\n" v.name
+          | VarDecl (v, Some (_, e)) ->
+              Stdio.printf "%s = %s;\n" v.name (name e)
+          | Expression (AssignOp (_, Var (_, v), e)) ->
+              Stdio.printf "%s <- %s\n" v.name (name e)
+          | Return None -> Stdio.printf "return\n"
+          | _ -> Stdio.printf "other\n"));
+  Ain.ain.vers <- vers;
+  [%expect
+    {|
+    var0;
+    var0 <- copy of var3
+    var1 = copy of var3;
+    var2;
+    var2 <- var3
+    return
+    |}]
