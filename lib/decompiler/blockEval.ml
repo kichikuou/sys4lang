@@ -668,6 +668,21 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
                creates the object and copies the value of the initializer to
                it. *)
             emit_statement ctx (VarDecl (var, Some (ASSIGN, e)))
+        | AssignOp
+            ( ASSIGN,
+              Var (LocalPage, { type_ = Struct s; _ }),
+              New { struc; func = -1; args = [] } ) as e
+          when Ain.ain.vers >= 12 && s = struc
+               &&
+               match (ctx.stack, ctx.instructions) with
+               | [ _; _ ], { txt = POP; _ } :: { txt = POP; _ } :: _ -> true
+               | _ -> false ->
+            (* The declaration of a struct variable without an initializer
+               ends with two POPs that discard the location of the
+               variable. *)
+            ctx.stack <- [];
+            ctx.instructions <- List.drop ctx.instructions 2;
+            emit_statement ctx (Expression e)
         | Option obj ->
             (* The marker of a null-conditional chain whose value is discarded
                next: obj?.f(); *)

@@ -556,6 +556,8 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       let expected_literal_type other_ty =
         match (insn, other_ty) with
         | (LT | GT | LTE | GTE), Bool -> Int
+        (* The default of an object is NULL. *)
+        | PSEUDO_NULL_COALESCE, (Struct _ | Array _) -> Ref other_ty
         | _ -> other_ty
       in
       (* If either side is a numeric literal, match it to the other side's type. *)

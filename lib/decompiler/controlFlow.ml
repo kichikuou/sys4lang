@@ -665,7 +665,7 @@ let rec reduce_forward_branch cfg node0 branch_target =
   match (bb0.code, CFG.value jump_node) with
   | ( (({ txt = Branch (join_addr, expr); _ } as term), stmts0),
       Some { code = { txt = Jump label1; _ }, []; addr = jump_addr; _ } )
-    when bb0.end_addr = jump_addr && label1 >= join_addr && Ain.ain.vers >= 12
+    when bb0.end_addr = jump_addr && label1 > join_addr && Ain.ain.vers >= 12
          && not (is_loop_exit cfg node0 label1) ->
       (* Ain v12+ if-statement pattern: Rewrite
             bb0:
@@ -677,9 +677,8 @@ let rec reduce_forward_branch cfg node0 branch_target =
             bb0:
               ...
               IFNZ label1
-         The two addresses are the same if the body of the if-statement is
-         empty. if (expr) break; is IFZ branch_target_addr; JUMP to the exit
-         of the loop, and is not rewritten. *)
+         if (expr) break; is IFZ branch_target_addr; JUMP to the exit of the
+         loop, and is not rewritten. *)
       CFG.remove cfg jump_node;
       CFG.set node0
         {
@@ -689,7 +688,8 @@ let rec reduce_forward_branch cfg node0 branch_target =
       let target = CFG.(find_forward ~f:(by_address label1) cfg (next node0)) in
       reduce_forward_branch cfg node0 target
   | ( ({ txt = Branch (join_addr, expr); addr = expr_addr; _ }, stmts0),
-      Some { code = { txt = Jump label1; _ }, _; _ } ) ->
+      Some { code = { txt = Jump label1; _ }, jump_stmts; addr = jump_addr; _ }
+    ) ->
       (* bb0:
             ...
             IFZ join_addr
@@ -698,6 +698,14 @@ let rec reduce_forward_branch cfg node0 branch_target =
          join_addr:
       *)
       if label1 = join_addr then
+        (* In AIN v12, if (expr) {} is IFNZ join_addr; JUMP join_addr. *)
+        let expr =
+          if
+            Ain.ain.vers >= 12 && bb0.end_addr = jump_addr
+            && List.is_empty jump_stmts
+          then negate expr
+          else expr
+        in
         reduce_if_no_else cfg node0 branch_target ~expr ~expr_addr
       else if label1 > join_addr then
         if Ain.ain.ifthen_optimized then reduce_if_then cfg node0 branch_target

@@ -564,6 +564,13 @@ let convert_ternary_op_to_null_coalescing stmt =
             (PSEUDO_NULL_COALESCE, insert_option e2 (strip_option obj), e1)
       | expr -> expr)
 
+let contains_option expr =
+  let exception Found in
+  try
+    walk_expr expr ~expr_cb:(function Option _ -> raise Found | _ -> ());
+    false
+  with Found -> true
+
 let simplify_null_coalescing stmt =
   if Ain.ain.vers < 11 then stmt
   else
@@ -594,6 +601,11 @@ let simplify_null_coalescing stmt =
           (PSEUDO_NULL_COALESCE, RefTo (Pointee (TempRef (_, Option e1))), e2)
         ->
           BinaryOp (PSEUDO_NULL_COALESCE, e1, e2)
+      (* A null-conditional chain whose value is a reference to a scalar:
+         x?.m ?? NULL => x?.m *)
+      | BinaryOp (PSEUDO_NULL_COALESCE, (RefTo _ as e1), RefTo NullPlace)
+        when contains_option e1 ->
+          e1
       | expr -> expr)
 
 (* a?.m = v as a statement is (a?.m = v) ?? v. The null path has the value of
