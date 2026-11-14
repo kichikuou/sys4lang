@@ -73,7 +73,7 @@ let rec type_equal (expected : jaf_type) (actual : jaf_type) =
   | NullType, (FuncType _ | Delegate _ | IMainSystem | NullType) -> true
   | HLLParam, HLLParam -> true
   | Array a, Array b -> type_equal a b
-  | Wrap a, Wrap b -> type_equal a b
+  | VarRef a, VarRef b -> type_equal a b
   | HLLFunc, HLLFunc -> true
   | Void, _
   | Ref _, _
@@ -88,7 +88,7 @@ let rec type_equal (expected : jaf_type) (actual : jaf_type) =
   | Delegate _, _
   | HLLParam, _
   | Array _, _
-  | Wrap _, _
+  | VarRef _, _
   | HLLFunc, _
   | TyFunction _, _
   | TyMethod _, _
@@ -96,7 +96,8 @@ let rec type_equal (expected : jaf_type) (actual : jaf_type) =
   | MemberPtr _, _ ->
       false
   | Untyped, _ -> compiler_bug "expected type is untyped" None
-  | Unresolved _, _ -> compiler_bug "expected type is unresolved" None
+  | (Unresolved _ | UnresolvedGeneric _), _ ->
+      compiler_bug "expected type is unresolved" None
 
 let type_castable (dst : jaf_type) (src : jaf_type) =
   match (dst, src) with

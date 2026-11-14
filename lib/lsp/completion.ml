@@ -326,15 +326,16 @@ class scoped_type_analyzer ctx (initial_env : Jaf.environment) =
     initializer Stack.push env_stack initial_env
   end
 
-let parse_receiver text =
+let parse_receiver (ctx : Jaf.context) text =
   let lexbuf = Lexing.from_string text in
-  try Some (Parser.expression_eof Lexer.token lexbuf) with _ -> None
+  try Some (Parser.expression_eof (Lexer.token ~version:ctx.version) lexbuf)
+  with _ -> None
 
 (* Build an environment that matches the cursor's lexical scope, then
    type-analyze the receiver expression in that environment. Returns
    the typed expression or [None] on parse / type errors. *)
 let type_analyze_receiver ctx (snapshot : scope_snapshot) text =
-  match parse_receiver text with
+  match parse_receiver ctx text with
   | None -> None
   | Some expr -> (
       let env = new Jaf.environment snapshot.enclosing_function in
@@ -620,6 +621,8 @@ let assert_fundecl : Jaf.fundecl =
       location = Jaf.dummy_location;
       array_dim = [];
       is_const = false;
+      name2 = None;
+      is_interface_decl = false;
       is_private = false;
       kind = Parameter;
       type_spec = { ty = Int; location = Jaf.dummy_location };
@@ -635,6 +638,9 @@ let assert_fundecl : Jaf.fundecl =
     body = None;
     is_label = false;
     is_lambda = false;
+    is_static = false;
+    type_params = [];
+    class_type_params = [];
     is_private = false;
     index = None;
     class_name = None;

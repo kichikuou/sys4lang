@@ -77,7 +77,7 @@ let iter_fundecls struct_names entries ~f =
                   (method_mangled_name s.name fd.name)
                   (s.name ^ "::" ^ fd.name)
                   fd
-            | AccessSpecifier _ | MemberDecl _ -> ())
+            | AccessSpecifier _ | MemberDecl _ | Property _ -> ())
       | _ -> ())
 
 let is_out_of_class_method struct_names (fd : fundecl) =
@@ -123,7 +123,7 @@ let replace_declarations project extras =
               | `Duplicate ->
                   compile_error "duplicate global definition" (ASTVariable v)
               | `Ok -> ())
-      | Enum _ -> ());
+      | InterfaceDef _ | Enum _ -> ());
   (* Remove the project declarations that [extras] replace. Replacement structs
      and globals go to the position of the project declaration, because
      out-of-class method definitions must come after their class, and global
@@ -177,7 +177,7 @@ let replace_declarations project extras =
                         List.map gg.vardecls ~f:(replace_vars (Some gg.name));
                     };
               }
-        | Enum _ -> Some e)
+        | InterfaceDef _ | Enum _ -> Some e)
   in
   (* Remove the structs and globals that moved into [project]. *)
   let remove_moved_vars (ds : vardecls) =
@@ -293,7 +293,7 @@ let build_name_index (sel : selection) struct_names entries =
       | Global _ -> ()
       | GlobalGroup gg -> Hash_set.add idx.global_names gg.name
       | Enum { name = Some name; _ } -> Hash_set.add idx.enum_names name
-      | Enum { name = None; _ } | Function _ -> ());
+      | Enum { name = None; _ } | Function _ | InterfaceDef _ -> ());
   List.iter entries ~f:(fun e ->
       List.iter (global_vars_with_group e.decl) ~f:(fun (v, _) ->
           Hash_set.add idx.global_names v.name));
@@ -739,11 +739,11 @@ let set_minor_version base (pje : Pje.t) =
          pje.ain_minor_version (Ain.version base) (Ain.minor_version base));
   Ain.set_minor_version base pje.ain_minor_version
 
-let parse_source read_file src =
+let parse_source ctx read_file src =
   let parser =
     match src.kind with `Jaf -> Parser.jaf | `Hll _ -> Parser.hll
   in
-  Compile.parse_file Lexer.token parser src.path (fun _ -> read_file src)
+  Compile.parse_file ctx parser src.path (fun _ -> read_file src)
 
 (* Groups the function bodies by source, in source order. *)
 let selected_bodies entries =
@@ -787,7 +787,7 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
   let jafs, hlls =
     List.partition_map
       (List.mapi sources ~f:(fun src_no src ->
-           (src_no, src, parse_source read_file src)))
+           (src_no, src, parse_source ctx read_file src)))
       ~f:(fun (src_no, src, decls) ->
         match src.kind with
         | `Jaf ->

@@ -205,6 +205,10 @@ class jaf_compiler ctx debug_info =
             ("invalid lvalue: " ^ expr_to_string e)
             (Some (ASTExpression e))
 
+    (** The syntax of AIN v11 and later has no code in the earlier versions. *)
+    method private unsupported_syntax : 'a. ast_node -> 'a =
+      compile_error "This syntax requires AIN version 11 or later"
+
     (** Emit the code to pop a value off the stack. *)
     method compile_pop (t : jaf_type) parent =
       match t with
@@ -215,8 +219,9 @@ class jaf_compiler ctx debug_info =
       | String -> self#write_instruction0 S_POP
       | Delegate _ -> self#write_instruction0 DG_POP
       | Struct _ -> self#write_instruction0 SR_POP
-      | IMainSystem | HLLParam | Array _ | Wrap _ | HLLFunc | NullType | Untyped
-      | Unresolved _ | MemberPtr _ | TypeUnion _ ->
+      | IMainSystem | HLLParam | Array _ | VarRef _ | HLLFunc | NullType
+      | Untyped | Unresolved _ | UnresolvedGeneric _ | MemberPtr _ | TypeUnion _
+        ->
           compiler_bug
             ("compile_pop: unsupported value type " ^ jaf_type_to_string t)
             (Some parent)
@@ -652,6 +657,9 @@ class jaf_compiler ctx debug_info =
           self#write_address_at jump_addr current_address;
           self#write_instruction0 PUSHSTRUCTPAGE;
           self#write_instruction1 PUSH (fun_index f)
+      | NullCond _ | ChainRoot | NullCoalesce _ | ArrayLiteral _ | Generic _
+      | CondDecl _ ->
+          self#unsupported_syntax (ASTExpression expr)
 
     method compile_expr_and_pop (expr : expression) =
       match expr.node with
@@ -874,6 +882,7 @@ class jaf_compiler ctx debug_info =
           in
           self#write_instruction1 PUSH type_no;
           self#write_instruction0 OBJSWAP
+      | ForEach _ -> self#unsupported_syntax (ASTStatement stmt)
 
     (** Emit the code for a variable declaration. If the variable has an
         initval, the initval expression is computed and assigned to the
@@ -1034,11 +1043,11 @@ class jaf_compiler ctx debug_info =
               | MemberDecl _ -> () (* TODO: member initvals? *)
               | Constructor f | Destructor f | Method f ->
                   if Option.is_some f.body then self#compile_function f
+              | Property _ -> self#unsupported_syntax (ASTStructDecl d)
             in
             List.iter d.decls ~f:compile_struct_decl
-        | Enum e ->
-            (* TODO: built-in enum methods *)
-            compile_error "Enums not implemented" (ASTDeclaration (Enum e))
+        | (InterfaceDef _ | Enum _) as d ->
+            self#unsupported_syntax (ASTDeclaration d)
       in
       List.iter decls ~f:compile_decl;
       if eof then self#write_eof jaf_name;

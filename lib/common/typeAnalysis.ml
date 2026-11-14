@@ -396,6 +396,9 @@ class type_analyze_visitor ctx =
               undefined_variable_error "this" node)
       | Null -> expr.ty <- NullType
       | Lambda f -> expr.ty <- TyMethod (ft_of_fundecl f)
+      | NullCond _ | ChainRoot | NullCoalesce _ | ArrayLiteral _ | Generic _
+      | CondDecl _ ->
+          compile_error "this expression is not yet supported" node
 
     method! visit_statement stmt =
       self#catch_errors (fun () ->
@@ -468,6 +471,8 @@ class type_analyze_visitor ctx =
                     (ASTStatement stmt))
           | Jumps e -> type_check (ASTExpression e) String e
           | Message _ -> ()
+          | ForEach _ ->
+              compile_error "foreach is not yet supported" (ASTStatement stmt)
           | RefAssign (lhs, rhs) -> check_ref_assign (ASTStatement stmt) lhs rhs
           | ObjSwap (lhs, rhs) ->
               check_lvalue lhs (ASTStatement stmt);

@@ -100,7 +100,7 @@ let jaf_to_ain_function j_f (a_f : Ain.Function.t) =
     is_label = j_f.is_label;
   }
 
-let jaf_to_ain_struct j_s (a_s : Ain.Struct.t) =
+let jaf_to_ain_struct (j_s : structdecl) (a_s : Ain.Struct.t) =
   let members =
     List.filter_map j_s.decls ~f:(function
       | MemberDecl ds when not ds.is_const_decls -> Some ds.vars
@@ -240,8 +240,8 @@ class index_visitor ctx (allocator : allocator) (base : table_sizes) =
           self#visit_members s;
           List.iter s.decls ~f:(function
             | Constructor f | Destructor f | Method f -> self#visit_fundecl f
-            | AccessSpecifier _ | MemberDecl _ -> ())
-      | FuncTypeDef _ | DelegateDef _ | Enum _ -> ()
+            | AccessSpecifier _ | MemberDecl _ | Property _ -> ())
+      | FuncTypeDef _ | DelegateDef _ | InterfaceDef _ | Enum _ -> ()
   end
 
 (* Gives indices to the declarations of a program, and writes the table

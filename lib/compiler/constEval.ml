@@ -197,6 +197,9 @@ class const_eval_visitor ctx =
       | This -> ()
       | Null -> ()
       | Lambda _ -> ()
+      | NullCond _ | ChainRoot | NullCoalesce _ | ArrayLiteral _ | Generic _
+      | CondDecl _ ->
+          ()
 
     method! visit_toplevel decls =
       (* XXX: evaluate all global constants first *)

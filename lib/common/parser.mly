@@ -18,8 +18,8 @@
  *
  *  Warning: one state has shift/reduce conflicts.
  *  Warning: one state has reduce/reduce conflicts.
- *  Warning: one shift/reduce conflict was arbitrarily resolved.
- *  Warning: 7 reduce/reduce conflicts were arbitrarily resolved.
+ *  Warning: 2 shift/reduce conflicts were arbitrarily resolved.
+ *  Warning: 8 reduce/reduce conflicts were arbitrarily resolved.
  *)
 %{
 
@@ -37,7 +37,7 @@ type varinit = {
   initval: expression option;
 }
 
-let vardecl kind is_const type_spec vi =
+let vardecl ?name2 kind is_const type_spec vi =
   {
     name = vi.name;
     location = vi.loc;
@@ -48,10 +48,12 @@ let vardecl kind is_const type_spec vi =
     type_spec;
     initval = vi.initval;
     index = None;
+    name2;
+    is_interface_decl = false;
   }
 
-let vardecls kind is_const type_spec var_list =
-  let vars = List.map (vardecl kind is_const type_spec) var_list in
+let vardecls ?name2 kind is_const type_spec var_list =
+  let vars = List.map (vardecl ?name2 kind is_const type_spec) var_list in
   match is_const, type_spec.ty with
   | true, Int ->
     (* If initval is omitted, set it to 0 (for the first constant) or the
@@ -64,7 +66,8 @@ let vardecls kind is_const type_spec var_list =
             ((base, delta + 1), { v with initval = Some value }))
   | _ -> vars
 
-let func ?(is_lambda = false) loc typespec name params body =
+let func ?(is_lambda = false) ?(is_static = false) ?(type_params = [])
+    ?(class_type_params = []) loc typespec name (params : variable list) body =
   (* XXX: hack for `functype name(void)` *)
   let plist =
     match params with
@@ -79,6 +82,9 @@ let func ?(is_lambda = false) loc typespec name params body =
     body;
     is_label = false;
     is_lambda;
+    is_static;
+    type_params;
+    class_type_params;
     is_private = false;
     index = None;
     class_name = None;
@@ -87,6 +93,160 @@ let func ?(is_lambda = false) loc typespec name params body =
 
 let rec multidim_array dims t =
   if dims <= 0 then t else multidim_array (dims - 1) (Array t)
+
+let types_of (specs : type_specifier list) =
+  List.map (fun (t : type_specifier) -> t.ty) specs
+
+let generic_type (name, args) = UnresolvedGeneric (name, types_of args)
+
+(* The declaration of type parameters has the form of type arguments. *)
+let type_params (args : type_specifier list) =
+  List.map
+    (fun (t : type_specifier) ->
+      match t.ty with
+      | Unresolved name when not (String.contains name ':') -> name
+      | _ -> CompileError.raise "invalid type parameter" t.location)
+    args
+
+(* The name of a function in its definition. [class_params] are the type
+   arguments of the class in the name, and [params] are those of the last
+   component. *)
+type funcname = {
+  qname : string;
+  params : type_specifier list;
+  class_params : type_specifier list;
+}
+
+let qualify loc prefix ?(args = []) f =
+  if args <> [] && f.class_params <> [] then
+    CompileError.raise "invalid function name" loc;
+  {
+    f with
+    qname = prefix ^ "::" ^ f.qname;
+    class_params = (if args <> [] then args else f.class_params);
+  }
+
+let named_func ?is_static loc typespec f params body =
+  func ?is_static ~type_params:(type_params f.params)
+    ~class_type_params:(type_params f.class_params)
+    loc typespec f.qname params body
+
+let name2_of_attributes attrs =
+  List.fold_left
+    (fun _ (name, value, loc) ->
+      if String.equal name "name2" then Some value
+      else CompileError.raise ("unknown attribute: " ^ name) loc)
+    None attrs
+
+(* Applies the postfix element [f] to [e]. An element that follows a "?."
+   chain belongs to the chain. *)
+let postfix loc (e : expression) f =
+  match e.node with
+  | NullCond (root, body) ->
+      make_expr ~loc (NullCond (root, make_expr ~loc (f body)))
+  | _ -> make_expr ~loc (f e)
+
+let null_cond loc root f =
+  make_expr ~loc
+    (NullCond (root, make_expr ~loc (f (make_expr ~loc:root.loc ChainRoot))))
+
+(* The variable of "interface name = T(e)". Its type specifier is T, at the
+   location of the keyword. *)
+let interface_var keyword_loc name loc (init : expression) =
+  match init.node with
+  | Call ({ node = Ident (t, _); _ }, [ Some _ ], _) ->
+      let v =
+        vardecl LocalVar false
+          { ty = Unresolved t; location = keyword_loc }
+          { name; loc; dims = []; initval = Some init }
+      in
+      { v with is_interface_decl = true }
+  | _ ->
+      CompileError.raise
+        "The initializer of an interface variable must be a cast T(e)."
+        init.loc
+
+let foreach_var loc name =
+  vardecl LocalVar false
+    { ty = Untyped; location = loc }
+    { name; loc; dims = []; initval = None }
+
+let accessor_kind name loc =
+  match name with
+  | "get" -> Get
+  | "set" -> Set
+  | "add" -> Add
+  | "remove" -> Remove
+  | "preset" -> Preset
+  | "postset" -> Postset
+  | "post" -> Post
+  | _ -> CompileError.raise ("invalid accessor: " ^ name) loc
+
+(* The signature of an accessor depends on the resolved type of the property,
+   so the function gets its return type and parameters later. *)
+let accessor prop_name kind body loc =
+  {
+    kind;
+    func =
+      func loc
+        (implicit_void (fst loc))
+        (prop_name ^ "::" ^ accessor_kind_to_string kind)
+        [] body;
+    is_auto = Option.is_none body;
+  }
+
+let is_hook (a : accessor) = match a.kind with Preset | Postset | Post -> true | _ -> false
+
+(* A property or an event of a class. It is auto-implemented, and has a
+   backing field, if no accessor has a body. An event with a post hook has
+   add and remove accessors even if the source omits them. *)
+let property loc ?name2 ?initval ~is_event type_spec name accessors =
+  let accessors =
+    List.map (fun (kind, body, loc) -> accessor name kind body loc) accessors
+  in
+  let has kind = List.exists (fun (a : accessor) -> a.kind = kind) accessors in
+  let implied =
+    if is_event && has Post then
+      List.filter_map
+        (fun kind -> if has kind then None else Some (accessor name kind None loc))
+        [ Add; Remove ]
+    else []
+  in
+  let accessors = implied @ accessors in
+  let is_auto = List.for_all (fun (a : accessor) -> is_hook a || a.is_auto) accessors in
+  let backing_field =
+    if is_auto then
+      Some
+        (vardecl ?name2 ClassVar false type_spec
+           { name = "<" ^ name ^ ">"; loc; dims = []; initval })
+    else (
+      Option.iter
+        (fun (e : expression) ->
+          CompileError.raise
+            "initializer of a property with accessor bodies" e.loc)
+        initval;
+      if name2 <> None then
+        CompileError.raise "name2 of a property with accessor bodies" loc;
+      None)
+  in
+  { name; is_event; type_spec; accessors; backing_field; is_private = false; loc }
+
+(* A property or an event of an interface. It has no backing field. An event
+   stands for its add and remove accessors. *)
+let interface_property loc ~is_event type_spec name accessors =
+  let accessors =
+    if is_event then [ (Add, None, loc); (Remove, None, loc) ] else accessors
+  in
+  {
+    name;
+    is_event;
+    type_spec;
+    accessors =
+      List.map (fun (kind, body, loc) -> accessor name kind body loc) accessors;
+    backing_field = None;
+    is_private = false;
+    loc;
+  }
 
 %}
 
@@ -109,15 +269,18 @@ let rec multidim_array dims t =
 %token SWAP
 /* delimiters */
 %token LPAREN RPAREN RBRACKET LBRACKET LBRACE RBRACE
-%token QUESTION COLON COCO SEMICOLON AT COMMA DOT HASH FATARROW
+%token QUESTION COLON COCO SEMICOLON AT COMMA DOT HASH FATARROW QDOT QQ
 /* types */
-%token VOID CHAR INT LINT FLOAT BOOL STRING HLL_PARAM HLL_FUNC HLL_DELEGATE
+%token VOID INT LINT FLOAT BOOL STRING HLL_PARAM HLL_FUNC
 /* keywords */
 %token IF ELSE WHILE DO FOR SWITCH CASE DEFAULT NULL THIS NEW
 %token GOTO CONTINUE BREAK RETURN JUMP JUMPS ASSERT
-%token CONST REF ARRAY WRAP FUNCTYPE DELEGATE STRUCT CLASS PRIVATE PUBLIC ENUM
+%token CONST REF ARRAY FUNCTYPE DELEGATE STRUCT CLASS PRIVATE PUBLIC ENUM
 %token FILE_MACRO LINE_MACRO DATE_MACRO TIME_MACRO GLOBALGROUP UNKNOWN_FUNCTYPE
 %token UNKNOWN_DELEGATE
+%token FOREACH FOREACH_R EVENT STATIC INTERFACE IMPLEMENTS
+/* an identifier and the '<' that immediately follows it */
+%token <string> GENERIC_IDENTIFIER
 
 %token EOF
 
@@ -152,14 +315,38 @@ qualified_name
   | IDENTIFIER COCO qualified_name { $1 ^ "::" ^ $3 }
   ;
 
+(* A name whose last component has type arguments. *)
+generic_name
+  : GENERIC_IDENTIFIER type_arguments { ($1, $2) }
+  | IDENTIFIER COCO generic_name { ($1 ^ "::" ^ fst $3, snd $3) }
+  ;
+
+type_arguments
+  : separated_nonempty_list(COMMA, declaration_specifiers) GT { $1 }
+  ;
+
 qualified_funcname
-  : IDENTIFIER { $1 }
-  | BITNOT IDENTIFIER { "~" ^ $2 }
-  | IDENTIFIER COCO qualified_funcname { $1 ^ "::" ^ $3 }
+  : method_name { $1 }
+  | BITNOT IDENTIFIER { { qname = "~" ^ $2; params = []; class_params = [] } }
+  | IDENTIFIER COCO qualified_funcname { qualify $sloc $1 $3 }
+  | GENERIC_IDENTIFIER type_arguments COCO qualified_funcname
+    { qualify $sloc $1 ~args:$2 $4 }
+  ;
+
+method_name
+  : IDENTIFIER { { qname = $1; params = []; class_params = [] } }
+  | GENERIC_IDENTIFIER type_arguments
+    { { qname = $1; params = $2; class_params = [] } }
   ;
 
 primary_expression
   : qualified_name { make_expr ~loc:$sloc (Ident ($1, UnresolvedIdent)) }
+  | generic_name
+    { let name, args = $1 in
+      make_expr ~loc:$sloc
+        (Generic (make_expr ~loc:$sloc (Ident (name, UnresolvedIdent)), args)) }
+  | LBRACKET separated_list(COMMA, assign_expression) RBRACKET
+    { make_expr ~loc:$sloc (ArrayLiteral $2) }
   | BITAND qualified_name { make_expr ~loc:$sloc (FuncAddr ($2, None)) }
   | THIS { make_expr ~loc:$sloc This }
   | NULL { make_expr ~loc:$sloc Null }
@@ -202,11 +389,24 @@ string
 
 postfix_expression
   : primary_expression { $1 }
-  | postfix_expression LBRACKET expression RBRACKET { make_expr ~loc:$sloc (Subscript ($1, $3)) }
+  | postfix_expression LBRACKET expression RBRACKET
+    { postfix $sloc $1 (fun e -> Subscript (e, $3)) }
   | primitive_type_specifier LPAREN expression RPAREN { make_expr ~loc:$sloc (Cast ($1, $3)) }
-  | postfix_expression arglist { make_expr ~loc:$sloc (Call ($1, $2, UnresolvedCall)) }
+  | postfix_expression arglist
+    { postfix $sloc $1 (fun e -> Call (e, $2, UnresolvedCall)) }
   | NEW qualified_name { make_expr ~loc:$sloc (New { ty = Unresolved $2; location = $loc($2) }) }
-  | postfix_expression DOT IDENTIFIER { make_expr ~loc:$sloc (Member ($1, $3, UnresolvedMember)) }
+  | NEW generic_name
+    { make_expr ~loc:$sloc (New { ty = generic_type $2; location = $loc($2) }) }
+  | postfix_expression DOT IDENTIFIER
+    { postfix $sloc $1 (fun e -> Member (e, $3, UnresolvedMember)) }
+  | postfix_expression DOT GENERIC_IDENTIFIER type_arguments
+    { postfix $sloc $1 (fun e ->
+          Generic
+            ( make_expr ~loc:($startpos, $endpos($3))
+                (Member (e, $3, UnresolvedMember)),
+              $4 )) }
+  | postfix_expression QDOT IDENTIFIER
+    { null_cond $sloc $1 (fun root -> Member (root, $3, UnresolvedMember)) }
   | postfix_expression INC { make_expr ~loc:$sloc (Unary (PostInc, $1)) }
   | postfix_expression DEC { make_expr ~loc:$sloc (Unary (PostDec, $1)) }
   ;
@@ -292,6 +492,7 @@ logor_expression
 cond_expression
   : logor_expression { $1 }
   | logor_expression QUESTION expression COLON cond_expression { make_expr ~loc:$sloc (Ternary ($1, $3, $5)) }
+  | logor_expression QQ cond_expression { make_expr ~loc:$sloc (NullCoalesce ($1, $3)) }
   ;
 
 assign_expression
@@ -324,7 +525,6 @@ constant_expression
 
 primitive_type_specifier
   : VOID         { Void }
-  | CHAR         { Int }
   | INT          { Int }
   | LINT         { LongInt }
   | FLOAT        { Float }
@@ -333,7 +533,6 @@ primitive_type_specifier
   | STRUCT       { Struct("struct", -1) }
   | HLL_PARAM    { HLLParam }
   | HLL_FUNC     { HLLFunc }
-  | HLL_DELEGATE { Delegate (Some ("hll_delegate", -1)) }
   | UNKNOWN_FUNCTYPE { FuncType None }
   | UNKNOWN_DELEGATE { Delegate None }
   ;
@@ -341,13 +540,14 @@ primitive_type_specifier
 atomic_type_specifier
   : primitive_type_specifier { $1 }
   | qualified_name { Unresolved $1 }
+  | generic_name { generic_type $1 }
 
 type_specifier
   : atomic_type_specifier { $1 }
-  (* FIXME: this disallows arrays/wraps of ref-qualified types *)
   | ARRAY AT atomic_type_specifier AT I_CONSTANT { multidim_array $5 $3 }
   | ARRAY AT atomic_type_specifier { Array $3 }
-  | WRAP AT type_specifier { Wrap $3 }
+  | ARRAY LT declaration_specifiers GT { Array ($3 : type_specifier).ty }
+  | ARRAY { Array Void }
 
 statement
   : declaration_statement { stmt $sloc $1 }
@@ -371,6 +571,9 @@ switch_statement
 
 declaration_statement
   : declaration(IDENTIFIER) { Declarations $1 }
+  | INTERFACE IDENTIFIER ASSIGN assign_expression SEMICOLON
+    { let var = interface_var $loc($1) $2 ($startpos($2), $endpos($4)) $4 in
+      Declarations { decl_loc = $sloc; typespec = var.type_spec; is_const_decls = false; vars = [ var ] } }
 
 label_statement
   : IDENTIFIER COLON { Label $1 }
@@ -395,8 +598,17 @@ selection_statement
     { If ($3, $5, stmt ($endpos, $endpos) EmptyStatement) }
   | IF LPAREN expression RPAREN statement ELSE statement
     { If ($3, $5, $7) }
+  | IF LPAREN condition_declaration RPAREN statement %prec IFX
+    { If ($3, $5, stmt ($endpos, $endpos) EmptyStatement) }
+  | IF LPAREN condition_declaration RPAREN statement ELSE statement
+    { If ($3, $5, $7) }
   | SWITCH LPAREN expression RPAREN LBRACE statement+ RBRACE
     { Switch ($3, $6) }
+  ;
+
+condition_declaration
+  : INTERFACE IDENTIFIER ASSIGN assign_expression
+    { make_expr ~loc:$sloc (CondDecl (interface_var $loc($1) $2 ($startpos($2), $endpos) $4)) }
   ;
 
 iteration_statement
@@ -414,7 +626,13 @@ iteration_statement
            $6,
            $8)
     }
-  ; 
+  | foreach_keyword LPAREN IDENTIFIER foreach_index? COLON expression RPAREN statement
+    { ForEach { reverse = $1; elem = foreach_var $loc($3) $3; index = $4; container = $6; body = $8 } }
+  ;
+
+foreach_index
+  : COMMA IDENTIFIER { foreach_var $loc($2) $2 }
+  ;
 
 jump_statement
   : GOTO IDENTIFIER SEMICOLON { Goto ($2) }
@@ -468,33 +686,67 @@ array_allocation(X)
   ;
 
 external_declaration
-  : declaration(qualified_name)
-    { Global { $1 with vars = (List.map (fun d -> { d with kind = GlobalVar }) $1.vars) } }
+  : global_declaration { Global $1 }
   | ioption(declaration_specifiers) qualified_funcname parameter_list(init_declarator(IDENTIFIER)) block
-    { Function (func $sloc (Option.value $1 ~default:(implicit_void $symbolstartpos)) $2 $3 (Some $4)) }
+    { Function (named_func $sloc (Option.value $1 ~default:(implicit_void $symbolstartpos)) $2 $3 (Some $4)) }
   | HASH qualified_name LPAREN VOID? RPAREN block
     { Function { (func $sloc (implicit_void $symbolstartpos) $2 [] (Some $6)) with is_label=true } }
   | FUNCTYPE declaration_specifiers qualified_name functype_parameter_list SEMICOLON
     { FuncTypeDef (func $sloc $2 $3 $4 None) }
   | DELEGATE declaration_specifiers qualified_name functype_parameter_list SEMICOLON
     { DelegateDef (func $sloc $2 $3 $4 None) }
-  | struct_or_class qualified_name LBRACE struct_declaration* RBRACE SEMICOLON
-    { StructDef ({ loc = $sloc; is_class = $1; name = $2; decls = $4 }) }
+  | DELEGATE declaration_specifiers generic_name functype_parameter_list SEMICOLON
+    { DelegateDef (func ~type_params:(type_params (snd $3)) $sloc $2 (fst $3) $4 None) }
+  | struct_or_class struct_name loption(implements_clause) LBRACE struct_declaration* RBRACE SEMICOLON
+    { let name, type_params = $2 in
+      StructDef ({ loc = $sloc; is_class = $1; name; type_params; interfaces = $3; decls = $5 }) }
+  | INTERFACE qualified_name LBRACE interface_declaration* RBRACE SEMICOLON
+    { InterfaceDef ({ loc = $sloc; name = $2; decls = $4 }) }
   | ENUM enumerator_list SEMICOLON
     { Enum ({ loc=$sloc; name=None; values=$2 }) }
-  | ENUM IDENTIFIER enumerator_list SEMICOLON
+  | ENUM qualified_name enumerator_list SEMICOLON
     { Enum ({ loc=$sloc; name=Some $2; values=$3 }) }
   | GLOBALGROUP IDENTIFIER SEMICOLON
     { GlobalGroup { name = $2; loc = $loc; vardecls = [] } }
-  | GLOBALGROUP IDENTIFIER LBRACE declaration(qualified_name)* RBRACE
-    {
-      let update_decls ds = { ds with vars = (List.map (fun d -> { d with kind = GlobalVar }) ds.vars) } in
-      GlobalGroup { name = $2; loc = $loc; vardecls = List.map update_decls $4 }
-    }
+  | GLOBALGROUP IDENTIFIER LBRACE global_declaration* RBRACE
+    { GlobalGroup { name = $2; loc = $loc; vardecls = $4 } }
+
+global_declaration
+  : declaration(qualified_name)
+    { { $1 with vars = List.map (fun (d : variable) -> { d with kind = GlobalVar }) $1.vars } }
+  | attributes declaration(qualified_name)
+    { let name2 = name2_of_attributes $1 in
+      { $2 with vars = List.map (fun (d : variable) -> { d with kind = GlobalVar; name2 }) $2.vars } }
+
+attributes
+  : nonempty_list(attribute) { $1 }
+  ;
+
+attribute
+  : LBRACKET IDENTIFIER LPAREN S_CONSTANT RPAREN RBRACKET { ($2, $4, $sloc) }
+  ;
+
+struct_name
+  : qualified_name { ($1, []) }
+  | generic_name { (fst $1, type_params (snd $1)) }
+  ;
+
+implements_clause
+  : IMPLEMENTS separated_nonempty_list(COMMA, interface_name) { $2 }
+  ;
+
+interface_name
+  : qualified_name { { ty = Unresolved $1; location = $sloc } }
+  ;
 
 hll_declaration
   : declaration_specifiers IDENTIFIER parameter_list(declarator(IDENTIFIER)) SEMICOLON
     { Function (func $sloc $1 $2 $3 None) }
+
+%inline foreach_keyword
+  : FOREACH { false }
+  | FOREACH_R { true }
+  ;
 
 %inline struct_or_class
   : STRUCT { false }
@@ -502,7 +754,13 @@ hll_declaration
   ;
 
 enumerator_list
-  : LBRACE separated_nonempty_list(COMMA, enumerator) RBRACE { $2 }
+  : LBRACE enumerators RBRACE { List.rev $2 }
+  ;
+
+(* in reverse order *)
+enumerators
+  : enumerator { [$1] }
+  | enumerators COMMA enumerator { $3 :: $1 }
   ;
 
 enumerator
@@ -534,15 +792,48 @@ struct_declaration
   | CONST declaration_specifiers separated_nonempty_list(COMMA, init_declarator(IDENTIFIER)) SEMICOLON
     { let vars = vardecls ClassVar true $2 $3 in
       MemberDecl { decl_loc=$sloc; typespec=$2; is_const_decls = true; vars } }
-  | declaration_specifiers separated_nonempty_list(COMMA, declarator(IDENTIFIER)) SEMICOLON
-    { let vars = vardecls ClassVar false $1 $2 in
-      MemberDecl { decl_loc=$sloc; typespec=$1; is_const_decls = false; vars } }
-  | declaration_specifiers IDENTIFIER parameter_list(init_declarator(IDENTIFIER)) opt_body
-    { Method (func $sloc $1 $2 $3 $4) }
-  | IDENTIFIER LPAREN VOID? RPAREN opt_body
-    { Constructor (func $sloc (implicit_void $symbolstartpos) $1 [] $5) }
+  | member_declaration { $1 None }
+  | attributes member_declaration { $2 (name2_of_attributes $1) }
+  | declaration_specifiers method_name parameter_list(init_declarator(IDENTIFIER)) opt_body
+    { Method (named_func $sloc $1 $2 $3 $4) }
+  | STATIC declaration_specifiers method_name parameter_list(init_declarator(IDENTIFIER)) opt_body
+    { Method (named_func ~is_static:true $sloc $2 $3 $4 $5) }
+  | IDENTIFIER parameter_list(init_declarator(IDENTIFIER)) opt_body
+    { Constructor (func $sloc (implicit_void $symbolstartpos) $1 $2 $3) }
   | BITNOT IDENTIFIER LPAREN RPAREN opt_body
     { Destructor (func $sloc (implicit_void $symbolstartpos) ("~" ^ $2) [] $5) }
+  ;
+
+(* A declaration that can have attributes. The value is a function of the
+   name2 attribute. *)
+member_declaration
+  : declaration_specifiers separated_nonempty_list(COMMA, init_declarator(IDENTIFIER)) SEMICOLON
+    { fun name2 ->
+      let vars = vardecls ?name2 ClassVar false $1 $2 in
+      MemberDecl { decl_loc=$sloc; typespec=$1; is_const_decls = false; vars } }
+  | declaration_specifiers IDENTIFIER LBRACE accessor+ RBRACE property_initializer?
+    { fun name2 -> Property (property $sloc ?name2 ?initval:$6 ~is_event:false $1 $2 $4) }
+  | EVENT declaration_specifiers IDENTIFIER SEMICOLON
+    { fun name2 -> Property (property $sloc ?name2 ~is_event:true $2 $3 []) }
+  | EVENT declaration_specifiers IDENTIFIER LBRACE accessor+ RBRACE
+    { fun name2 -> Property (property $sloc ?name2 ~is_event:true $2 $3 $5) }
+  ;
+
+property_initializer
+  : ASSIGN assign_expression SEMICOLON { $2 }
+  ;
+
+interface_declaration
+  : declaration_specifiers method_name parameter_list(declarator(IDENTIFIER)) SEMICOLON
+    { Method (named_func $sloc $1 $2 $3 None) }
+  | declaration_specifiers IDENTIFIER LBRACE accessor+ RBRACE
+    { Property (interface_property $sloc ~is_event:false $1 $2 $4) }
+  | EVENT declaration_specifiers IDENTIFIER SEMICOLON
+    { Property (interface_property $sloc ~is_event:true $2 $3 []) }
+  ;
+
+accessor
+  : IDENTIFIER opt_body { (accessor_kind $1 $loc($1), $2, $sloc) }
   ;
 
 access_specifier

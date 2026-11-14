@@ -155,6 +155,8 @@ class variable_alloc_visitor ctx =
                location = v.location;
                array_dim = [];
                is_const = false;
+               name2 = None;
+               is_interface_decl = false;
                is_private = false;
                kind = v.kind;
                type_spec = { ty = Void; location = v.type_spec.location };
@@ -173,6 +175,8 @@ class variable_alloc_visitor ctx =
           location = dummy_location;
           array_dim = [];
           is_const = false;
+          name2 = None;
+          is_interface_decl = false;
           is_private = false;
           kind = LocalVar;
           type_spec = { ty; location = dummy_location };

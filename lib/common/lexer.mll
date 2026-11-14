@@ -52,7 +52,6 @@ let keyword_table = Hashtbl.create (module String)
 let () =
   List.iter ~f:(fun (kwd, tok) -> Hashtbl.add_exn keyword_table ~key:kwd ~data:tok)
             [ "void",         VOID;
-              "char",         CHAR;
               "int",          INT;
               "lint",         LINT;
               "float",        FLOAT;
@@ -60,7 +59,6 @@ let () =
               "string",       STRING;
               "hll_param",    HLL_PARAM;
               "hll_func",     HLL_FUNC;
-              "hll_delegate", HLL_DELEGATE;
               "if",           IF;
               "else",         ELSE;
               "while",        WHILE;
@@ -82,7 +80,6 @@ let () =
               "const",        CONST;
               "ref",          REF;
               "array",        ARRAY;
-              "wrap",         WRAP;
               "functype",     FUNCTYPE;
               "delegate",     DELEGATE;
               "struct",       STRUCT;
@@ -98,6 +95,41 @@ let () =
               "unknown_functype", UNKNOWN_FUNCTYPE;
               "unknown_delegate", UNKNOWN_DELEGATE;
             ]
+
+let v11_keyword_table = Hashtbl.copy keyword_table
+let () =
+  List.iter ~f:(fun (kwd, tok) -> Hashtbl.add_exn v11_keyword_table ~key:kwd ~data:tok)
+            [ "foreach",      FOREACH;
+              "foreach_r",    FOREACH_R;
+              "event",        EVENT;
+            ]
+
+let v12_keyword_table = Hashtbl.copy v11_keyword_table
+let () =
+  List.iter ~f:(fun (kwd, tok) -> Hashtbl.add_exn v12_keyword_table ~key:kwd ~data:tok)
+            [ "static",       STATIC;
+              "interface",    INTERFACE;
+              "implements",   IMPLEMENTS;
+            ]
+
+(* The lexical rules that depend on the AIN version. *)
+type dialect = {
+  keywords : (string, token) Hashtbl.t;
+  (* A '<' immediately after an identifier starts type arguments. *)
+  generic_identifiers : bool;
+}
+
+let word dialect s =
+  match Hashtbl.find dialect.keywords s with
+  | Some kw -> kw
+  | None -> IDENTIFIER(s)
+
+(* Gives the last [n] bytes of the current token back to the input. *)
+let rewind lexbuf n =
+  let open Lexing in
+  lexbuf.lex_curr_pos <- lexbuf.lex_curr_pos - n;
+  lexbuf.lex_curr_p <-
+    { lexbuf.lex_curr_p with pos_cnum = lexbuf.lex_curr_p.pos_cnum - n }
 }
 
 let u  = ['\x80'-'\xbf']
@@ -123,11 +155,11 @@ let ws = [' ' '\t']
 let sc = [^ '\\' '\n' '"'] | es
 let mc = [^ '\\' '\n' '\''] | es
 
-rule token = parse
-    [' ' '\t' '\r']         { token lexbuf } (* skip blanks *)
-  | "//" [^ '\n']*          { token lexbuf }
-  | "/*"                    { block_comment lexbuf }
-  | ['\n' ]                 { Lexing.new_line lexbuf; token lexbuf }
+rule read dialect = parse
+    [' ' '\t' '\r']         { read dialect lexbuf } (* skip blanks *)
+  | "//" [^ '\n']*          { read dialect lexbuf }
+  | "/*"                    { block_comment dialect lexbuf }
+  | ['\n' ]                 { Lexing.new_line lexbuf; read dialect lexbuf }
   | d+ as n                 { I_CONSTANT(Int.of_string n) }
   | (bp b+) as n            { I_CONSTANT(Int.of_string n) }
   | (op o+) as n            { I_CONSTANT(Int.of_string n) }
@@ -171,6 +203,8 @@ rule token = parse
   | '{'                     { LBRACE }
   | '}'                     { RBRACE }
   | '?'                     { QUESTION }
+  | "?."                    { QDOT }
+  | "??"                    { QQ }
   | '='                     { ASSIGN }
   | "+="                    { PLUSASSIGN }
   | "-="                    { MINUSASSIGN }
@@ -192,17 +226,32 @@ rule token = parse
   | ';'                     { SEMICOLON }
   | '@'                     { AT }
   | '#'                     { HASH }
-  | l as c                  { IDENTIFIER(c) }
-  | (l a*) as s             {
-                              match Hashtbl.find keyword_table s with
-                              | Some kw -> kw
-                              | None -> IDENTIFIER(s)
+  | (l a*) as s             { word dialect s }
+  | (l a*) as s '<' ['<' '=' '-']
+                            { rewind lexbuf 2; word dialect s }
+  | (l a*) as s '<'         {
+                              match word dialect s with
+                              | IDENTIFIER s when dialect.generic_identifiers ->
+                                  GENERIC_IDENTIFIER(s)
+                              | tok -> rewind lexbuf 1; tok
                             }
   | _                       { raise Error }
   | eof                     { EOF }
 
-and block_comment = parse
-    "*/"      { token lexbuf }
-  | [^ '\n']  { block_comment lexbuf }
-  | ['\n']    { Lexing.new_line lexbuf; block_comment lexbuf }
+and block_comment dialect = parse
+    "*/"      { read dialect lexbuf }
+  | [^ '\n']  { block_comment dialect lexbuf }
+  | ['\n']    { Lexing.new_line lexbuf; block_comment dialect lexbuf }
   | eof       { raise Error }
+
+{
+(* The lexer for an AIN version, which is the major version * 100 + the minor
+   version. *)
+let token ~version =
+  read
+    (if version >= 1200 then
+       { keywords = v12_keyword_table; generic_identifiers = true }
+     else if version >= 1100 then
+       { keywords = v11_keyword_table; generic_identifiers = false }
+     else { keywords = keyword_table; generic_identifiers = false })
+}

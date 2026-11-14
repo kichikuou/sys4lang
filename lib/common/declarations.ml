@@ -30,7 +30,7 @@ let rec source_type = function
   | IMainSystem -> Unresolved "IMainSystem"
   | Ref t -> Ref (source_type t)
   | Array t -> Array (source_type t)
-  | Wrap t -> Wrap (source_type t)
+  | VarRef t -> VarRef (source_type t)
   | t -> t
 
 let same_signature (a : fundecl) (b : fundecl) =
@@ -124,7 +124,10 @@ let register_struct ctx (s : structdecl) =
     | Method f ->
         add_method_member jaf_s f.name;
         register_method f
-    | MemberDecl ds -> List.iter ds.vars ~f:register_variable)
+    | MemberDecl ds -> List.iter ds.vars ~f:register_variable
+    | Property p ->
+        compile_error "properties not yet supported"
+          (ASTStructDecl (Property p)))
 
 let register_declaration ctx decl =
   match decl with
@@ -167,6 +170,8 @@ let register_declaration ctx decl =
           compile_error "duplicate delegate definition" (ASTDeclaration decl)
       | `Ok -> f.index <- Some (number_of_name ctx.delegate_numbers f.name))
   | StructDef s -> register_struct ctx s
+  | InterfaceDef _ ->
+      compile_error "interfaces not yet supported" (ASTDeclaration decl)
   | Enum _ -> compile_error "enum types not yet supported" (ASTDeclaration decl)
 
 let register ctx decls = List.iter decls ~f:(register_declaration ctx)
@@ -208,8 +213,8 @@ let unregister_declaration ctx decl =
       | _ -> ());
       List.iter s.decls ~f:(function
         | Constructor f | Destructor f | Method f -> unregister_function ctx f
-        | AccessSpecifier _ | MemberDecl _ -> ())
-  | Enum _ -> ()
+        | AccessSpecifier _ | MemberDecl _ | Property _ -> ())
+  | InterfaceDef _ | Enum _ -> ()
 
 let unregister ctx decls = List.iter decls ~f:(unregister_declaration ctx)
 
@@ -256,7 +261,7 @@ class type_resolve_visitor ctx =
         | Unresolved t -> self#resolve_type t (ASTType ts)
         | Ref t -> Ref (resolve t)
         | Array t -> Array (resolve t)
-        | Wrap t -> Wrap (resolve t)
+        | VarRef t -> VarRef (resolve t)
         | _ -> t
       in
       ts.ty <- resolve ts.ty

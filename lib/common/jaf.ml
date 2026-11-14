@@ -70,6 +70,8 @@ type assign_op =
 type jaf_type =
   | Untyped
   | Unresolved of string
+  (* A name with type arguments, as written in the source. *)
+  | UnresolvedGeneric of string * jaf_type list
   | Void
   | Int
   | LongInt
@@ -80,7 +82,7 @@ type jaf_type =
   (*| Enum*)
   | Ref of jaf_type
   | Array of jaf_type
-  | Wrap of jaf_type
+  | VarRef of jaf_type
   | HLLParam
   | HLLFunc
   | Delegate of (string * int) option
@@ -184,6 +186,19 @@ and ast_expression =
   | This
   | Null
   | Lambda of fundecl
+  (* [NullCond (root, body)] is a chain that starts with "root?.". The body is
+     evaluated only if the root is not NULL. [ChainRoot] in the body stands
+     for the value of the root: "a?.b.c()" is
+     [NullCond (a, Call (Member (Member (ChainRoot, b), c), []))]. *)
+  | NullCond of expression * expression
+  | ChainRoot
+  | NullCoalesce of expression * expression
+  | ArrayLiteral of expression list
+  (* A name or a member access with type arguments. *)
+  | Generic of expression * type_specifier list
+  (* The declaration "interface x = T(e)" as the condition of an if
+     statement. *)
+  | CondDecl of variable
 
 and statement = {
   mutable node : ast_statement;
@@ -201,6 +216,7 @@ and ast_statement =
   | While of expression * statement
   | DoWhile of expression * statement
   | For of statement * expression option * expression option * statement
+  | ForEach of foreach
   | Goto of string
   | Continue
   | Break
@@ -214,6 +230,16 @@ and ast_statement =
   | RefAssign of expression * expression
   | ObjSwap of expression * expression
 
+(* A foreach statement declares the variables [elem] and [index]. Their types
+   come from the type of [container]. *)
+and foreach = {
+  reverse : bool;
+  elem : variable;
+  index : variable option;
+  container : expression;
+  body : statement;
+}
+
 and variable = {
   name : string;
   location : location;
@@ -224,6 +250,10 @@ and variable = {
   type_spec : type_specifier;
   mutable initval : expression option;
   mutable index : int option;
+  (* The value of the attribute name2. *)
+  name2 : string option;
+  (* True for a variable declared by "interface x = T(e)". *)
+  is_interface_decl : bool;
 }
 
 and vardecls = {
@@ -241,10 +271,40 @@ and fundecl = {
   mutable body : statement list option;
   is_label : bool;
   is_lambda : bool;
+  is_static : bool;
+  (* The type parameters of a function template or a method template. *)
+  type_params : string list;
+  (* The type parameters of the class, in a method definition outside of a
+     class template. *)
+  class_type_params : string list;
   mutable is_private : bool;
   mutable index : int option;
   mutable class_name : string option;
   mutable class_index : int option;
+}
+
+and accessor_kind = Get | Set | Add | Remove | Preset | Postset | Post
+
+(* An accessor or a hook of a property or an event. The name of [func] is the
+   name of the property, "::", and the name of the kind. *)
+and accessor = {
+  kind : accessor_kind;
+  func : fundecl;
+  (* True if the source has no body for the accessor. *)
+  is_auto : bool;
+}
+
+(* A property or an event. An event without accessors has no accessors here
+   either. [backing_field] is the member named "<name>" that holds the value of
+   an auto-implemented property or event. *)
+and property = {
+  name : string;
+  is_event : bool;
+  type_spec : type_specifier;
+  accessors : accessor list;
+  backing_field : variable option;
+  mutable is_private : bool;
+  loc : location;
 }
 
 (* [functions] maps a name to its overloads. The index of an HLL function is
@@ -254,6 +314,15 @@ and library = {
   mutable index : int option;
   functions : (string, fundecl list) Hashtbl.t;
 }
+
+let accessor_kind_to_string = function
+  | Get -> "get"
+  | Set -> "set"
+  | Add -> "add"
+  | Remove -> "remove"
+  | Preset -> "preset"
+  | Postset -> "postset"
+  | Post -> "post"
 
 let make_expr ?(ty = Untyped) ?(loc = dummy_location) node = { ty; node; loc }
 let clone_expr (e : expression) = { e with loc = e.loc }
@@ -288,10 +357,21 @@ type struct_declaration =
   | Constructor of fundecl
   | Destructor of fundecl
   | Method of fundecl
+  | Property of property
 
 type structdecl = {
   name : string;
   is_class : bool;
+  loc : location;
+  (* The type parameters of a class template. *)
+  type_params : string list;
+  (* The interfaces that the class implements. *)
+  interfaces : type_specifier list;
+  decls : struct_declaration list;
+}
+
+type interfacedecl = {
+  name : string;
   loc : location;
   decls : struct_declaration list;
 }
@@ -311,6 +391,7 @@ type declaration =
   | FuncTypeDef of fundecl
   | DelegateDef of fundecl
   | StructDef of structdecl
+  | InterfaceDef of interfacedecl
   | Enum of enumdecl
 
 type ast_node =
@@ -333,6 +414,7 @@ let ast_node_pos = function
       | FuncTypeDef f -> f.loc
       | DelegateDef f -> f.loc
       | StructDef s -> s.loc
+      | InterfaceDef i -> i.loc
       | Enum e -> e.loc)
   | ASTStructDecl d -> (
       match d with
@@ -340,7 +422,8 @@ let ast_node_pos = function
       | MemberDecl d -> d.decl_loc
       | Constructor f -> f.loc
       | Destructor f -> f.loc
-      | Method f -> f.loc)
+      | Method f -> f.loc
+      | Property p -> p.loc)
   | ASTType t -> t.location
 
 (* A member of a class, by its name. The overloads of a method are in the
@@ -521,6 +604,18 @@ class ivisitor =
       | This -> ()
       | Null -> ()
       | Lambda f -> self#visit_fundecl f
+      | NullCond (root, body) ->
+          self#visit_expression root;
+          self#visit_expression body
+      | ChainRoot -> ()
+      | NullCoalesce (a, b) ->
+          self#visit_expression a;
+          self#visit_expression b
+      | ArrayLiteral es -> List.iter es ~f:self#visit_expression
+      | Generic (e, args) ->
+          self#visit_expression e;
+          List.iter args ~f:self#visit_type_specifier
+      | CondDecl v -> self#visit_variable v
 
     method visit_vardecls (ds : vardecls) =
       self#visit_type_specifier ds.typespec;
@@ -538,6 +633,14 @@ class ivisitor =
           List.iter stmts ~f:self#visit_statement;
           self#env#pop
       | Label _ -> ()
+      | If (({ node = CondDecl v; _ } as test), cons, alt) ->
+          (* The scope of the variable is the first branch. *)
+          self#visit_expression test;
+          self#env#push;
+          self#env#push_var v;
+          self#visit_statement cons;
+          self#env#pop;
+          self#visit_statement alt
       | If (test, cons, alt) ->
           self#visit_expression test;
           self#visit_statement cons;
@@ -555,6 +658,14 @@ class ivisitor =
           Option.iter test ~f:self#visit_expression;
           Option.iter inc ~f:self#visit_expression;
           self#visit_statement body;
+          self#env#pop
+      | ForEach fe ->
+          self#visit_expression fe.container;
+          self#env#push;
+          List.iter (fe.elem :: Option.to_list fe.index) ~f:(fun v ->
+              self#env#push_var v;
+              self#visit_variable v);
+          self#visit_statement fe.body;
           self#env#pop
       | Goto _ -> ()
       | Continue -> ()
@@ -596,7 +707,13 @@ class ivisitor =
       | StructDef s ->
           let prev = current_struct_name in
           current_struct_name <- Some s.name;
+          List.iter s.interfaces ~f:self#visit_type_specifier;
           List.iter s.decls ~f:self#visit_struct_declaration;
+          current_struct_name <- prev
+      | InterfaceDef i ->
+          let prev = current_struct_name in
+          current_struct_name <- Some i.name;
+          List.iter i.decls ~f:self#visit_struct_declaration;
           current_struct_name <- prev
       | Enum enum ->
           let visit_enumval (_, expr) =
@@ -611,6 +728,12 @@ class ivisitor =
       | Constructor f -> self#visit_fundecl f
       | Destructor f -> self#visit_fundecl f
       | Method f -> self#visit_fundecl f
+      | Property p -> self#visit_property p
+
+    method visit_property (p : property) =
+      self#visit_type_specifier p.type_spec;
+      Option.iter p.backing_field ~f:self#visit_variable;
+      List.iter p.accessors ~f:(fun a -> self#visit_fundecl a.func)
 
     method visit_type_specifier (_t : type_specifier) = ()
     method visit_toplevel decls = List.iter decls ~f:self#visit_declaration
@@ -669,6 +792,9 @@ let is_numeric = function Int | Bool | LongInt | Float -> true | _ -> false
 let rec jaf_type_to_string = function
   | Untyped -> "untyped"
   | Unresolved s -> "Unresolved<" ^ s ^ ">"
+  | UnresolvedGeneric (s, args) ->
+      sprintf "Unresolved<%s<%s>>" s
+        (String.concat ~sep:", " (List.map ~f:jaf_type_to_string args))
   | Void -> "void"
   | Int -> "int"
   | LongInt -> "lint"
@@ -683,7 +809,7 @@ let rec jaf_type_to_string = function
       match array_base_and_rank a with
       | t, 1 -> "array@" ^ jaf_type_to_string t
       | t, rank -> sprintf "array@%s@%d" (jaf_type_to_string t) rank)
-  | Wrap t -> "wrap<" ^ jaf_type_to_string t ^ ">"
+  | VarRef t -> "varref<" ^ jaf_type_to_string t ^ ">"
   | HLLParam -> "hll_param"
   | HLLFunc -> "hll_func"
   | IMainSystem -> "IMainSystem"
@@ -733,6 +859,32 @@ let rec expr_to_string (e : expression) =
   | This -> "this"
   | Null -> "NULL"
   | Lambda _ -> "lambda" (* FIXME *)
+  | NullCond (root, body) -> chain_to_string (expr_to_string root ^ "?") body
+  | ChainRoot -> ""
+  | NullCoalesce (a, b) ->
+      sprintf "%s ?? %s" (expr_to_string a) (expr_to_string b)
+  | ArrayLiteral es ->
+      sprintf "[%s]" (String.concat ~sep:", " (List.map ~f:expr_to_string es))
+  | Generic (e, args) ->
+      sprintf "%s<%s>" (expr_to_string e)
+        (String.concat ~sep:", "
+           (List.map args ~f:(fun t -> jaf_type_to_string t.ty)))
+  | CondDecl v ->
+      sprintf "interface %s = %s" v.name
+        (Option.value_map v.initval ~default:"" ~f:expr_to_string)
+
+(* The text of the chain [body] whose root has the text [root]. *)
+and chain_to_string root (body : expression) =
+  let rec subst (e : expression) =
+    match e.node with
+    | ChainRoot -> make_expr (Ident (root, UnresolvedIdent))
+    | Member (obj, name, m) -> { e with node = Member (subst obj, name, m) }
+    | Subscript (obj, i) -> { e with node = Subscript (subst obj, i) }
+    | Call (f, args, c) -> { e with node = Call (subst f, args, c) }
+    | Generic (obj, args) -> { e with node = Generic (subst obj, args) }
+    | _ -> e
+  in
+  expr_to_string (subst body)
 
 let rec stmt_to_string (stmt : statement) =
   match stmt.node with
@@ -758,6 +910,13 @@ let rec stmt_to_string (stmt : statement) =
       let s_body = stmt_to_string body in
       let s_inc = expr_opt_to_string inc in
       sprintf "for (%s %s %s) %s" s_init s_test s_inc s_body
+  | ForEach fe ->
+      sprintf "%s (%s%s : %s) %s"
+        (if fe.reverse then "foreach_r" else "foreach")
+        fe.elem.name
+        (Option.value_map fe.index ~default:"" ~f:(fun v -> ", " ^ v.name))
+        (expr_to_string fe.container)
+        (stmt_to_string fe.body)
   | Goto label -> sprintf "goto %s;" label
   | Continue -> "continue;"
   | Break -> "break;"
@@ -828,6 +987,16 @@ let sdecl_to_string = function
       let params = params_to_string d.params in
       let body = body_to_string d.body in
       sprintf "%s %s%s%s" return d.name params body
+  | Property p ->
+      let accessor (a : accessor) =
+        let name = accessor_kind_to_string a.kind in
+        if a.is_auto then name ^ ";" else name ^ body_to_string a.func.body
+      in
+      sprintf "%s%s %s { %s }"
+        (if p.is_event then "event " else "")
+        (jaf_type_to_string p.type_spec.ty)
+        p.name
+        (String.concat ~sep:" " (List.map p.accessors ~f:accessor))
 
 let decl_to_string d =
   match d with
@@ -857,6 +1026,11 @@ let decl_to_string d =
       sprintf "%s %s { %s };"
         (if d.is_class then "class" else "struct")
         d.name body
+  | InterfaceDef d ->
+      let body =
+        List.fold (List.map d.decls ~f:sdecl_to_string) ~init:"" ~f:( ^ )
+      in
+      sprintf "interface %s { %s };" d.name body
   | Enum d ->
       let enumval_to_string = function
         | s, None -> s
@@ -881,7 +1055,7 @@ let ast_to_string = function
 
 let rec jaf_to_ain_type = function
   | Untyped -> failwith "tried to convert Untyped to ain data type"
-  | Unresolved s ->
+  | Unresolved s | UnresolvedGeneric (s, _) ->
       failwith ("tried to convert Unresolved to ain data type: " ^ s)
   | Void -> Ain.Type.Void
   | Int -> Ain.Type.Int
@@ -892,7 +1066,7 @@ let rec jaf_to_ain_type = function
   | Struct (_, i) -> Ain.Type.Struct i
   | Array t -> Ain.Type.Array (jaf_to_ain_type t)
   | Ref t -> Ain.Type.Ref (jaf_to_ain_type t)
-  | Wrap t -> Ain.Type.VarRef (jaf_to_ain_type t)
+  | VarRef t -> Ain.Type.VarRef (jaf_to_ain_type t)
   | HLLParam -> Ain.Type.HLLParam
   | HLLFunc -> Ain.Type.HLLFunc
   | Delegate (Some (_, i)) -> Ain.Type.Delegate i

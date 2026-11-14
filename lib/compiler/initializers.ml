@@ -51,6 +51,9 @@ let make_function ?class_name ?class_index name body =
     body = Some body;
     is_label = false;
     is_lambda = false;
+    is_static = false;
+    type_params = [];
+    class_type_params = [];
     is_private = false;
     index = None;
     class_name;

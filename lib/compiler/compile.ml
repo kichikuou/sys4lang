@@ -24,11 +24,11 @@ type source =
 
 type program = source list
 
-let parse_file lexer parser file read_file =
+let parse_file ctx parser file read_file =
   let source = read_file file in
   let lexbuf = Lexing.from_string source in
   Lexing.set_filename lexbuf file;
-  try parser lexer lexbuf with
+  try parser (Lexer.token ~version:ctx.version) lexbuf with
   | Lexer.Error | Parser.Error -> CompileError.syntax_error lexbuf
   | e -> raise e
 
@@ -36,11 +36,11 @@ let parse_file lexer parser file read_file =
 let parse_pass ctx sources read_file =
   List.map sources ~f:(function
     | Pje.Jaf f ->
-        let jaf = parse_file Lexer.token Parser.jaf f read_file in
+        let jaf = parse_file ctx Parser.jaf f read_file in
         Declarations.register ctx jaf;
         Jaf (f, jaf)
     | Pje.Hll (f, import_name) ->
-        let hll = parse_file Lexer.token Parser.hll f read_file in
+        let hll = parse_file ctx Parser.hll f read_file in
         let hll_name = Stdlib.Filename.(chop_extension (basename f)) in
         Hll (hll_name, import_name, hll)
     | _ -> failwith "unreachable")

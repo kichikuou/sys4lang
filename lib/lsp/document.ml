@@ -109,13 +109,14 @@ let hide_predefined (ctx : Jaf.context) predefined decls =
 
 (* An error in a declaration does not stop the registration of the other
    declarations. *)
-let parse ctx ~fname ?hll_import_name ?previous ?(predefined = []) text =
+let parse (ctx : Jaf.context) ~fname ?hll_import_name ?previous
+    ?(predefined = []) text =
   let lexbuf = Lexing.from_string text in
   Lexing.set_filename lexbuf fname;
   let parser =
     if Option.is_none hll_import_name then Parser.jaf else Parser.hll
   in
-  match parser Lexer.token lexbuf with
+  match parser (Lexer.token ~version:ctx.version) lexbuf with
   | toplevel ->
       Option.iter previous ~f:unregister;
       hide_predefined ctx predefined toplevel;
