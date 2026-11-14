@@ -42,7 +42,9 @@ type 'a basic_block = {
 
 type t = fragment basic_block [@@deriving show { with_path = false }]
 
-val create : CodeSection.function_t -> t list
+(** [create ~setter_calls f] records the calls of set accessors in
+    [setter_calls]. *)
+val create : setter_calls:SetterCalls.t -> CodeSection.function_t -> t list
 
 (* Replace the first occurence of each local variable with the variable declaration. *)
 val generate_var_decls : Ain.Function.t -> t list -> t list

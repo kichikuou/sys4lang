@@ -40,6 +40,7 @@ type env = {
   func : Ain.Function.t;
   struc : Ain.Struct.t option;
   parent : CodeSection.function_t option;
+  setter_calls : SetterCalls.t;
 }
 
 type state = {
@@ -55,6 +56,7 @@ type context = {
   func : Ain.Function.t;
   struc : Ain.Struct.t option;
   parent : CodeSection.function_t option;
+  setter_calls : SetterCalls.t;
   mutable instructions : instruction loc list;
   mutable address : int;
   end_address : int;
@@ -582,8 +584,12 @@ let ain11_callmethod ctx nr_args =
           push ctx (PropertySet { obj; op; func; rhs })
       | _ -> emit_expression ctx e)
   | { kind = Setter _; _ }, e :: stack when is_copy_of e (List.hd_exn args) ->
+      SetterCalls.record ctx.setter_calls func ~leaves_argument:true;
       ctx.stack <- stack;
       push ctx (PropertySet { obj; op = ASSIGN; func; rhs = List.hd_exn args })
+  | { kind = Setter _; _ }, _ ->
+      SetterCalls.record ctx.setter_calls func ~leaves_argument:false;
+      emit_expression ctx e
   | { return_type = Void; _ }, _ -> emit_expression ctx e
   | _, _ -> push_call_result ctx func.return_type e
 
@@ -594,6 +600,7 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
       func = env.func;
       struc = env.struc;
       parent = env.parent;
+      setter_calls = env.setter_calls;
       instructions;
       address;
       end_address;

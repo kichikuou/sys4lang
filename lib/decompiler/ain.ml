@@ -104,7 +104,15 @@ module Variable = struct
 end
 
 module Function = struct
-  type kind = Normal | Label | Lambda | Getter of string | Setter of string
+  (* An accessor has the name of its property or event. *)
+  type kind =
+    | Normal
+    | Label
+    | Lambda
+    | Getter of string
+    | Setter of string
+    | Adder of string
+    | Remover of string
   [@@deriving show]
 
   type t = {
@@ -151,12 +159,20 @@ module Function = struct
       else if String.is_substring name ~substring:"<lambda :" then Lambda
       else if nr_args = 0 && String.is_suffix name ~suffix:"::get" then
         Getter (String.chop_suffix_exn name ~suffix:"::get")
-      else if
-        nr_args = 1
-        && phys_equal return_type Void
-        && String.is_suffix name ~suffix:"::set"
-      then Setter (String.chop_suffix_exn name ~suffix:"::set")
-      else Normal
+      else
+        let accessor suffix =
+          if
+            nr_args = 1
+            && phys_equal return_type Void
+            && String.is_suffix name ~suffix
+          then Some (String.chop_suffix_exn name ~suffix)
+          else None
+        in
+        match (accessor "::set", accessor "::add", accessor "::remove") with
+        | Some prop, _, _ -> Setter prop
+        | _, Some event, _ -> Adder event
+        | _, _, Some event -> Remover event
+        | None, None, None -> Normal
     in
     { id; address; name; kind; capture; return_type; vars; nr_args; crc }
 end

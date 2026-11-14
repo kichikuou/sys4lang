@@ -513,6 +513,12 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           bprintf out " = %a" (self#pr_expr 0) e)
 
     method print_function ?(as_lambda = false) (func : function_t) =
+      self#print_func_signature ~as_lambda func;
+      self#print_body ~inline:as_lambda func
+
+    (* [inline] prints the braces of the body without the indent before the
+       opening brace and the newline after the closing brace. *)
+    method private print_body ~inline (func : function_t) =
       let pr_label = function
         | Address label -> self#println "label%d:" label
         | CaseInt (_, k) -> self#println "case %ld:" k
@@ -674,47 +680,41 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             self#addr_and_indent stmt.addr;
             self#println "'%s';" (escape_sq s)
       and print_stmt_list = List.iter ~f:print_stmt in
-      let print_func_signature (func : function_t) =
-        let return_type = func.func.return_type in
-        (if not as_lambda then
-           match func with
-           | { struc = Some (struc : Ain.Struct.t); _ } ->
-               if String.equal func.name "0" then
-                 bprintf out "%s::%s" struc.name (strip_qualifiers struc.name)
-               else if String.equal func.name "1" then
-                 bprintf out "%s::~%s" struc.name (strip_qualifiers struc.name)
-               else
-                 bprintf out "%a %s::%s" self#pr_type return_type struc.name
-                   func.name
-           | { func = { kind = Label; _ }; _ } -> bprintf out "#%s" func.name
-           | _ -> bprintf out "%a %s" self#pr_type return_type func.name);
-        (* Default arguments of a method are allowed only in its class
-           declaration. *)
-        let pr_param =
-          match func.struc with
-          | Some _ -> self#pr_vardecl
-          | None -> self#pr_param
-        in
-        bprintf out "(%a)" (pr_param_list pr_param)
-          (Ain.Function.args func.func);
-        if as_lambda then bprintf out " => %a " self#pr_type return_type
-        else self#print_newline
-      in
-      print_func_signature func;
       let body =
         match func.body.txt with
         | Block _ -> func.body
         | _ -> { func.body with txt = Block [ func.body ] }
       in
       Stack.push current_function func;
-      print_stmt ~is_lambda_top:as_lambda body;
+      print_stmt ~is_lambda_top:inline body;
       Stack.pop_exn current_function |> ignore
 
-    method print_struct_decl (struc : struct_t) =
-      if List.is_empty struc.struc.implementers then self#print_class_decl struc
-      else self#print_interface_decl struc
+    method private print_func_signature ~as_lambda (func : function_t) =
+      let return_type = func.func.return_type in
+      (if not as_lambda then
+         match func with
+         | { struc = Some (struc : Ain.Struct.t); _ } ->
+             if String.equal func.name "0" then
+               bprintf out "%s::%s" struc.name (strip_qualifiers struc.name)
+             else if String.equal func.name "1" then
+               bprintf out "%s::~%s" struc.name (strip_qualifiers struc.name)
+             else
+               bprintf out "%a %s::%s" self#pr_type return_type struc.name
+                 func.name
+         | { func = { kind = Label; _ }; _ } -> bprintf out "#%s" func.name
+         | _ -> bprintf out "%a %s" self#pr_type return_type func.name);
+      (* Default arguments of a method are allowed only in its class
+         declaration. *)
+      let pr_param =
+        match func.struc with
+        | Some _ -> self#pr_vardecl
+        | None -> self#pr_param
+      in
+      bprintf out "(%a)" (pr_param_list pr_param) (Ain.Function.args func.func);
+      if as_lambda then bprintf out " => %a " self#pr_type return_type
+      else self#print_newline
 
-    method private print_interface_decl (struc : struct_t) =
+    method print_interface_decl (struc : struct_t) =
       self#println "interface %s {" struc.struc.name;
       (* Reconstruct interface methods by finding common signatures across all
          implementing structs' vtables. *)
@@ -758,7 +758,8 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       self#with_indent (fun () -> loop 0);
       self#println "};"
 
-    method private print_class_decl (struc : struct_t) =
+    method print_class_decl (decl : ClassDecl.t) =
+      let struc = decl.struc in
       bprintf out "class %s" struc.struc.name;
       if not (Array.is_empty struc.struc.interfaces) then (
         bprintf out " implements ";
@@ -769,35 +770,83 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           (Array.to_list struc.struc.interfaces));
       self#println " {";
       self#println "public:";
+      let print_member : ClassDecl.member -> unit = function
+        | Field v ->
+            self#print_indent;
+            self#pr_vardecl out v.v;
+            pr_array_dims out v.dims;
+            Option.iter v.initval ~f:(fun e ->
+                bprintf out " = %a" (self#pr_expr 0) e);
+            self#println ";"
+        | Event (name, v) ->
+            self#print_indent;
+            self#println "event %a %s;" self#pr_type v.type_ name
+        | Property p -> self#print_property p
+      in
+      (* A blank line separates the member variables from the events and the
+         properties. *)
+      let print_members () =
+        let is_field : ClassDecl.member -> bool = function
+          | Field _ -> true
+          | Event _ | Property _ -> false
+        in
+        Stack.push current_function (lambda_context struc.initval_lambdas);
+        List.fold decl.members ~init:None ~f:(fun prev m ->
+            Option.iter prev ~f:(fun prev ->
+                if Bool.(is_field m <> is_field prev) then self#print_newline);
+            print_member m;
+            Some m)
+        |> ignore;
+        Stack.pop_exn current_function |> ignore
+      in
+      let print_methods () =
+        List.iter decl.methods ~f:(fun func ->
+            self#print_indent;
+            if String.equal func.name "0" then
+              bprintf out "%s" (strip_qualifiers struc.struc.name)
+            else if String.equal func.name "1" then
+              bprintf out "~%s" (strip_qualifiers struc.struc.name)
+            else
+              bprintf out "%a %s" self#pr_type func.func.return_type func.name;
+            self#println "(%a);"
+              (pr_param_list self#pr_param)
+              (Ain.Function.args func.func))
+      in
       self#with_indent (fun () ->
-          Stack.push current_function (lambda_context struc.initval_lambdas);
-          List.iter struc.members ~f:(fun v ->
-              match v.v.type_ with
-              | Void -> ()
-              | _ ->
-                  self#print_indent;
-                  self#pr_vardecl out v.v;
-                  pr_array_dims out v.dims;
-                  Option.iter v.initval ~f:(fun e ->
-                      bprintf out " = %a" (self#pr_expr 0) e);
-                  self#println ";");
-          Stack.pop_exn current_function |> ignore;
+          print_members ();
           if
-            (not (Array.is_empty struc.struc.members))
-            && not (List.is_empty struc.methods)
+            (not (List.is_empty decl.members))
+            && not (List.is_empty decl.methods)
           then self#print_newline;
-          List.iter struc.methods ~f:(fun func ->
-              self#print_indent;
-              if String.equal func.name "0" then
-                bprintf out "%s" (strip_qualifiers struc.struc.name)
-              else if String.equal func.name "1" then
-                bprintf out "~%s" (strip_qualifiers struc.struc.name)
-              else
-                bprintf out "%a %s" self#pr_type func.func.return_type func.name;
-              self#println "(%a);"
-                (pr_param_list self#pr_param)
-                (Ain.Function.args func.func)));
+          print_methods ());
       self#println "};"
+
+    method private print_property (p : ClassDecl.property) =
+      let keyword : ClassDecl.accessor_kind -> string = function
+        | Get -> "get"
+        | Set -> "set"
+        | Add -> "add"
+        | Remove -> "remove"
+      in
+      self#print_indent;
+      if p.is_event then print_string out "event ";
+      bprintf out "%a %s {" self#pr_type p.type_ p.name;
+      match p.accessors with
+      | Auto kinds ->
+          List.iter [ ClassDecl.Get; Set; Add; Remove ] ~f:(fun k ->
+              if List.mem kinds k ~equal:Poly.equal then
+                bprintf out " %s;" (keyword k));
+          self#println " }"
+      | Bodies accessors ->
+          self#print_newline;
+          self#with_indent (fun () ->
+              List.iter accessors ~f:(fun (k, func) ->
+                  self#print_indent;
+                  bprintf out "%s " (keyword k);
+                  self#print_body ~inline:true func;
+                  self#print_newline));
+          self#print_indent;
+          self#println "}"
 
     method print_enum_decl (enum : enum_t) =
       self#println "enum %s {" enum.name;

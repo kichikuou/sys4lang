@@ -121,10 +121,11 @@ let rewrite_dhr_battle_busho_array (f : CodeSection.function_t) stmt =
         | _ -> stmt)
     | _ -> stmt
 
-let rec decompile_function ~hll_types ~lambdas (f : CodeSection.function_t) =
+let rec decompile_function ~hll_types ~setter_calls ~lambdas
+    (f : CodeSection.function_t) =
   let struc = match f.owner with Some (Struct s) -> Some s | _ -> None in
   let body =
-    BasicBlock.create f
+    BasicBlock.create ~setter_calls f
     |> BasicBlock.generate_var_decls f.func
     |> ControlFlow.analyze
     |> BasicBlock.prepend_var_decls f.func
@@ -134,13 +135,13 @@ let rec decompile_function ~hll_types ~lambdas (f : CodeSection.function_t) =
   in
   let lambdas =
     collect_lambdas lambdas f body
-    |> List.map ~f:(decompile_function ~hll_types ~lambdas)
+    |> List.map ~f:(decompile_function ~hll_types ~setter_calls ~lambdas)
   in
   Decompiled.{ func = f.func; struc; name = f.name; body; lambdas }
 
 let rec inspect_function (f : CodeSection.function_t) ~lambdas ~print_addr =
   let struc = match f.owner with Some (Struct s) -> Some s | _ -> None in
-  BasicBlock.create f
+  BasicBlock.create ~setter_calls:(SetterCalls.create ()) f
   |> (fun bbs ->
   Stdio.printf "BasicBlock representation:\n%s\n\n"
     ([%show: BasicBlock.t list] bbs);
@@ -263,6 +264,7 @@ type decompiled_ain = {
   global_lambdas : Decompiled.function_t list;
   enums : Decompiled.enum_t array;
   hll_types : HllTypes.t;
+  setter_calls : SetterCalls.t;
   srcs : (string * Decompiled.function_t list) list;
   ain_minor_version : int;
 }
@@ -294,7 +296,7 @@ let is_rance7_bad_function (f : Decompiled.function_t) =
   | _ -> false
 [@@ocamlformat "disable"]
 
-let process_generated_constructors ~hll_types
+let process_generated_constructors ~hll_types ~setter_calls
     (structs : Decompiled.struct_t array) (parsed : CodeSection.t) =
   {
     parsed with
@@ -310,8 +312,8 @@ let process_generated_constructors ~hll_types
                 } -> (
                     try
                       let f =
-                        decompile_function ~hll_types ~lambdas:parsed.lambdas
-                          func
+                        decompile_function ~hll_types ~setter_calls
+                          ~lambdas:parsed.lambdas func
                       in
                       let inits =
                         analyze_initializer_function f.body struc.members
@@ -425,13 +427,14 @@ let decompile ~move_to_original_file ~continue_on_error =
   in
   let global_lambdas = ref [] in
   let hll_types = HllTypes.create () in
+  let setter_calls = SetterCalls.create () in
   let CodeSection.{ files; lambdas } =
     let open CodeSection in
     CodeSection.parse code
     |> remove_overridden_functions ~move_to_original_file
     |> fix_or_remove_known_broken_functions
     (* For vtable analysis, generated constructors need to be processed first. *)
-    |> process_generated_constructors ~hll_types structs
+    |> process_generated_constructors ~hll_types ~setter_calls structs
   in
   let enums =
     Array.map Ain.ain.enum ~f:(fun name -> Decompiled.{ name; values = [] })
@@ -442,7 +445,7 @@ let decompile ~move_to_original_file ~continue_on_error =
         let decompiled_funcs = ref [] in
         let process_func func =
           try
-            let f = decompile_function ~hll_types ~lambdas func in
+            let f = decompile_function ~hll_types ~setter_calls ~lambdas func in
             match func with
             | { owner = Some (Enum id); name = "String"; _ } ->
                 enums.(id).values <- extract_enum_values f.body.txt
@@ -463,7 +466,9 @@ let decompile ~move_to_original_file ~continue_on_error =
                 else (
                   if not (phys_equal f.func.kind Lambda) then
                     s.methods <- f :: s.methods;
-                  decompiled_funcs := f :: !decompiled_funcs)
+                  (* The class declaration has the bodies of accessors. *)
+                  if not (ClassDecl.is_accessor f) then
+                    decompiled_funcs := f :: !decompiled_funcs)
             | { owner = None; name = "0"; _ } ->
                 globals :=
                   (analyze_initializer_function f.body Ain.ain.glob).vars;
@@ -488,6 +493,7 @@ let decompile ~move_to_original_file ~continue_on_error =
     global_lambdas = !global_lambdas;
     enums;
     hll_types;
+    setter_calls;
     ain_minor_version;
   }
 
@@ -508,7 +514,8 @@ let inspect funcname ~print_addr =
   let CodeSection.{ files; lambdas } =
     CodeSection.parse code
     |> CodeSection.remove_overridden_functions ~move_to_original_file:false
-    |> process_generated_constructors ~hll_types:(HllTypes.create ()) structs
+    |> process_generated_constructors ~hll_types:(HllTypes.create ())
+         ~setter_calls:(SetterCalls.create ()) structs
   in
   match
     List.find_map files ~f:(fun (_, funcs) ->
@@ -535,7 +542,10 @@ let export ~print_addr decompiled ain_path write_to_file =
   generate "constants.jaf" (fun pr -> pr#print_constants);
   generate "classes.jaf" (fun pr ->
       Array.iter decompiled.structs ~f:(fun struc ->
-          pr#print_struct_decl struc;
+          if List.is_empty struc.struc.implementers then
+            pr#print_class_decl
+              (ClassDecl.restore decompiled.setter_calls struc)
+          else pr#print_interface_decl struc;
           pr#print_newline);
       Array.iter decompiled.enums ~f:(fun enum ->
           pr#print_enum_decl enum;

@@ -61,7 +61,7 @@ let decompile_test ?(func = [||]) var_types insns =
       parent = None;
     }
   in
-  let bbs = BasicBlock.create func in
+  let bbs = BasicBlock.create ~setter_calls:(SetterCalls.create ()) func in
   Stdio.print_endline ([%show: BasicBlock.t list] bbs)
 
 let%expect_test "return 1 + 2;" =

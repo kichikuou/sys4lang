@@ -702,12 +702,13 @@ let rec replace_delegate_calls acc = function
   | insn :: rest -> replace_delegate_calls (insn :: acc) rest
   | [] -> List.rev acc
 
-let from_instructions (f : CodeSection.function_t) code =
+let from_instructions ~setter_calls (f : CodeSection.function_t) code =
   let env : BlockEval.env =
     {
       func = f.func;
       struc = (match f.owner with Some (Struct s) -> Some s | _ -> None);
       parent = f.parent;
+      setter_calls;
     }
   in
   let t = { env; inflows = Hashtbl.create (module Int) } in
@@ -724,7 +725,8 @@ let from_stmt (stmt : statement loc) =
     is_jump_target = false;
   }
 
-let from_generated_constructor (s : Ain.Struct.t) (f : CodeSection.function_t) =
+let from_generated_constructor ~setter_calls (s : Ain.Struct.t)
+    (f : CodeSection.function_t) =
   match f.code with
   | { txt = PUSHSTRUCTPAGE; _ }
     :: { txt = PUSH varno; _ }
@@ -773,8 +775,8 @@ let from_generated_constructor (s : Ain.Struct.t) (f : CodeSection.function_t) =
                 end_addr = f.end_addr;
               })
       in
-      List.rev_append stmts (from_instructions f rest)
-  | _ -> from_instructions f f.code
+      List.rev_append stmts (from_instructions ~setter_calls f rest)
+  | _ -> from_instructions ~setter_calls f f.code
 
 let from_enum_stringifier (f : CodeSection.function_t) =
   match List.map ~f:(fun i -> i.txt) f.code with
@@ -798,14 +800,14 @@ let from_enum_stringifier (f : CodeSection.function_t) =
         }
   | _ -> failwith ("unexpected prologue in enum stringifier " ^ f.name)
 
-let create (f : CodeSection.function_t) =
+let create ~setter_calls (f : CodeSection.function_t) =
   match (f.owner, f.name) with
   | Some (Enum _), _ -> (
       match f.name with
       | "String" -> [ from_enum_stringifier f ]
       | _ -> [] (* Enum functions other than String are ignored *))
-  | Some (Struct s), ("0" | "2") -> from_generated_constructor s f
-  | _ -> from_instructions f f.code
+  | Some (Struct s), ("0" | "2") -> from_generated_constructor ~setter_calls s f
+  | _ -> from_instructions ~setter_calls f f.code
 
 let generate_var_decls (func : Ain.Function.t) bbs =
   if Ain.ain.vers <= 1 then

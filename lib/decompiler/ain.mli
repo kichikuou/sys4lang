@@ -35,7 +35,15 @@ module Variable : sig
 end
 
 module Function : sig
-  type kind = Normal | Label | Lambda | Getter of string | Setter of string
+  (* An accessor has the name of its property or event. *)
+  type kind =
+    | Normal
+    | Label
+    | Lambda
+    | Getter of string
+    | Setter of string
+    | Adder of string
+    | Remover of string
   [@@deriving show]
 
   type t = {

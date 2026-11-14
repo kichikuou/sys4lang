@@ -33,6 +33,7 @@ type env = {
   func : Ain.Function.t;
   struc : Ain.Struct.t option;
   parent : CodeSection.function_t option;
+  setter_calls : SetterCalls.t;
 }
 
 (* The symbolic evaluation state carried across basic blocks. *)

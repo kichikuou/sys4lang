@@ -34,7 +34,8 @@ object
   method get_buffer : Buffer.t
   method print_newline : unit
   method print_function : ?as_lambda:bool -> function_t -> unit
-  method print_struct_decl : struct_t -> unit
+  method print_class_decl : ClassDecl.t -> unit
+  method print_interface_decl : struct_t -> unit
   method print_enum_decl : enum_t -> unit
   method print_functype_decl : string -> Ain.FuncType.t -> unit
   method print_globals : variable list -> function_t list -> unit

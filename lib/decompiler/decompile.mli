@@ -20,6 +20,7 @@ type decompiled_ain = {
   global_lambdas : Decompiled.function_t list;
   enums : Decompiled.enum_t array;
   hll_types : HllTypes.t;
+  setter_calls : SetterCalls.t;
   srcs : (string * Decompiled.function_t list) list;
   ain_minor_version : int;
 }
