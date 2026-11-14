@@ -758,20 +758,29 @@ let reduce_do_while cfg marker_node =
 (* for loop without conditional expression.
     bb0: JUMP bb2
     bb1: inc_stmt, JUMP bb0
+    (AIN v11+: JUMP bb0)
     bb2..bbk: body ..., JUMP bb1
     => for (;; inc_stmt) { bb2..bbk } *)
 let reduce_jump cfg node0 =
   let bb0 = CFG.value_exn node0 in
   let node1 = CFG.next node0 in
+  (* The extra block of AIN v11+ between bb1 and bb2. *)
+  let extra_jump body_addr =
+    let node = CFG.next node1 in
+    match CFG.value node with
+    | Some { code = { txt = Jump l; _ }, []; end_addr; is_jump_target; _ }
+      when l = bb0.addr && end_addr = body_addr && not is_jump_target ->
+        Some node
+    | _ -> None
+  in
   match (bb0, CFG.value node1) with
   | ( { code = { txt = Jump body_addr; _ }, []; _ },
       Some
-        ({
-           code = { txt = Jump cond_addr; _ }, inc_stmts;
-           end_addr = body_addr';
-           _;
-         } as bb1) )
-    when body_addr = body_addr' && cond_addr = bb0.addr -> (
+        ({ code = { txt = Jump cond_addr; _ }, inc_stmts; end_addr; _ } as bb1)
+    )
+    when cond_addr = bb0.addr
+         && (end_addr = body_addr || Option.is_some (extra_jump body_addr)) -> (
+      Option.iter (extra_jump body_addr) ~f:(CFG.remove cfg);
       let node2 = CFG.next node1 in
       match CFG.(find_forward ~f:(by_jump_target bb1.addr) cfg node2) with
       | Some _ as nodek ->
