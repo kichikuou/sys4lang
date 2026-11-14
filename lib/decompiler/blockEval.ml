@@ -668,6 +668,16 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
                creates the object and copies the value of the initializer to
                it. *)
             emit_statement ctx (VarDecl (var, Some (ASSIGN, e)))
+        | Option obj ->
+            (* The marker of a null-conditional chain whose value is discarded
+               next: obj?.f(); *)
+            let mark e =
+              if Poly.equal e obj then e else insert_option_in_receiver e obj
+            in
+            update_stack ctx (function
+              | ((Void | Number _) as n) :: e :: stack -> n :: mark e :: stack
+              | e :: stack -> mark e :: stack
+              | [] -> [])
         | e when is_discardable_by_pop e || is_null_in_this_branch ctx e -> ()
         | e when List.is_empty ctx.stack -> emit_expression ctx e
         | (AssignOp _ | Call _) as e ->

@@ -342,7 +342,18 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       | TernaryOp (e1, e2, e3) ->
           let e1', _t1 = self#analyze_expr Bool e1
           and e2', t2 = self#analyze_expr expected e2
-          and e3', _t3 = self#analyze_expr expected e3 in
+          and e3', t3 = self#analyze_expr expected e3 in
+          (* A -1 opposite to an interface is NULL. *)
+          let e2', t2 =
+            match (e2, t3) with
+            | Number -1l, IFace _ -> self#analyze_expr t3 e2
+            | _ -> (e2', t2)
+          in
+          let e3', _ =
+            match (e3, t2) with
+            | Number -1l, IFace _ -> self#analyze_expr t2 e3
+            | _ -> (e3', t3)
+          in
           (TernaryOp (e1', e2', e3'), t2)
       | DelegateCast (expr, dg_type) ->
           let expr', _ = self#analyze_expr String expr in
@@ -399,9 +410,20 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
             | UnaryOp ((FTOI | ITOF), _), _, _
               when cast_selects_overload i arg_types (overloads ()) ->
                 arg'
-            (* An integer is converted to an enum without an instruction. *)
-            | _, Enum enum, (Int | LongInt | Bool)
-              when cast_selects_overload i arg_types (overloads ()) ->
+            (* An integer is converted to an enum without an instruction. The
+               value of an arithmetic operation is an integer. *)
+            | _, Enum enum, t'
+              when (match (t', arg') with
+                     | (Int | LongInt | Bool), _ -> true
+                     | ( _,
+                         BinaryOp
+                           ( ( ADD | SUB | MUL | DIV | MOD | LSHIFT | RSHIFT
+                             | AND | OR | XOR ),
+                             _,
+                             _ ) ) ->
+                         true
+                     | _ -> false)
+                   && cast_selects_overload i arg_types (overloads ()) ->
                 EnumCast (enum, arg')
             | _ -> remove_cast t arg')
       in
@@ -504,12 +526,9 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
         match insn with
         | ADD | F_ADD | LI_ADD | S_ADD | SUB | F_SUB | LI_SUB | MUL | F_MUL
         | LI_MUL | DIV | F_DIV | LI_DIV | MOD | LI_MOD | S_MOD _ | LSHIFT
-        | RSHIFT | AND | OR | XOR -> (
-            (* The value of an arithmetic operation on an enum is int. *)
-            match lt with
-            | Enum _ -> Int
-            | t -> t)
-        | PSEUDO_LOGAND | PSEUDO_LOGOR | OBJSWAP _ | PSEUDO_NULL_COALESCE -> lt
+        | RSHIFT | AND | OR | XOR | PSEUDO_LOGAND | PSEUDO_LOGOR | OBJSWAP _
+        | PSEUDO_NULL_COALESCE ->
+            lt
         | S_PLUSA | S_PLUSA2 | PSEUDO_COMMA | DG_PLUSA | DG_MINUSA -> rt
         | EQUALE | S_EQUALE | F_EQUALE | R_EQUALE | NOTE | S_NOTE | F_NOTE
         | R_NOTE | LT | F_LT | S_LT | LTE | F_LTE | S_LTE | GT | F_GT | S_GT

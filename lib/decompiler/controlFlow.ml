@@ -646,6 +646,17 @@ let reduce_for cfg node0 branch_target ~expr ~expr_addr ~inc_addr =
       if Ain.ain.ifthen_optimized then reduce_if_then cfg node0 branch_target
       else failwith "unexpected flow structure"
 
+(* True if [addr] is the exit of a loop that contains [node0]: the block just
+   before [addr] jumps back to the head of the loop, and no later block jumps
+   back to it. *)
+let is_loop_exit cfg node0 addr =
+  let bb0 = CFG.value_exn node0 in
+  let target = CFG.find_forward cfg (CFG.next node0) ~f:(CFG.by_address addr) in
+  match CFG.value (CFG.prev target) with
+  | Some { code = { txt = Jump head; _ }, _; _ } when head <= bb0.addr ->
+      CFG.is_end (CFG.find_forward cfg target ~f:(CFG.by_jump_target head))
+  | _ -> false
+
 (* Dispatches a forward Branch to one of the if/while/for rules, mostly by
    where the jump just before the branch target goes. *)
 let rec reduce_forward_branch cfg node0 branch_target =
@@ -655,7 +666,7 @@ let rec reduce_forward_branch cfg node0 branch_target =
   | ( (({ txt = Branch (join_addr, expr); _ } as term), stmts0),
       Some { code = { txt = Jump label1; _ }, []; addr = jump_addr; _ } )
     when bb0.end_addr = jump_addr && label1 >= join_addr && Ain.ain.vers >= 12
-    ->
+         && not (is_loop_exit cfg node0 label1) ->
       (* Ain v12+ if-statement pattern: Rewrite
             bb0:
               ...
@@ -667,7 +678,8 @@ let rec reduce_forward_branch cfg node0 branch_target =
               ...
               IFNZ label1
          The two addresses are the same if the body of the if-statement is
-         empty. *)
+         empty. if (expr) break; is IFZ branch_target_addr; JUMP to the exit
+         of the loop, and is not rewritten. *)
       CFG.remove cfg jump_node;
       CFG.set node0
         {

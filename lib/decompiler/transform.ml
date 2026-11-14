@@ -541,18 +541,25 @@ let strip_option = function Option obj -> obj | obj -> obj
 let convert_ternary_op_to_null_coalescing stmt =
   if Ain.ain.vers < 11 then stmt
   else
+    (* In AIN v12, obj === NULL ? b : a is a ?? b only when a is a chain of
+       obj. *)
+    let is_null_conditional obj e =
+      Ain.ain.vers < 12 || is_chain_of (strip_option obj) e
+    in
     map_expr stmt ~f:(function
       | TernaryOp
           ( UnaryOp
               (NOT, BinaryOp ((EQUALE | R_EQUALE), obj, (Null | Number -1l))),
             e1,
             e2 )
-        when contains_expr e1 (strip_option obj) ->
+        when is_null_conditional obj e1 && contains_expr e1 (strip_option obj)
+        ->
           BinaryOp
             (PSEUDO_NULL_COALESCE, insert_option e1 (strip_option obj), e2)
       | TernaryOp
           (BinaryOp ((EQUALE | R_EQUALE), obj, (Null | Number -1l)), e1, e2)
-        when contains_expr e2 (strip_option obj) ->
+        when is_null_conditional obj e2 && contains_expr e2 (strip_option obj)
+        ->
           BinaryOp
             (PSEUDO_NULL_COALESCE, insert_option e2 (strip_option obj), e1)
       | expr -> expr)
@@ -575,7 +582,14 @@ let simplify_null_coalescing stmt =
       (* Same, with the option marker inside the deref of a nullable *)
       | BinaryOp (PSEUDO_NULL_COALESCE, Load (Pointee (Option e1)), e2) ->
           BinaryOp (PSEUDO_NULL_COALESCE, Load (Pointee e1), e2)
-      (* SceneTitle@0 and SceneLoad@0 in Rance10. Conversion from option<enum> to ref<enum> *)
+      (* An option<T> value that is converted to a reference: a reference to
+         a temporary variable that holds the value, or NULL. *)
+      | BinaryOp
+          ( PSEUDO_NULL_COALESCE,
+            RefTo (Pointee (TempRef (_, Option e1))),
+            RefTo NullPlace ) ->
+          e1
+      (* Same, with another value for the null path *)
       | BinaryOp
           (PSEUDO_NULL_COALESCE, RefTo (Pointee (TempRef (_, Option e1))), e2)
         ->
@@ -588,7 +602,10 @@ let recover_null_conditional_assignment stmt =
   if Ain.ain.vers < 11 then stmt
   else
     (* The value of the null path is converted to the type of the member. *)
-    let rec strip = function Copy e | UnaryOp (ITOF, e) -> strip e | e -> e in
+    let rec strip = function
+      | Copy e | UnaryOp ((ITOF | FTOI), e) -> strip e
+      | e -> e
+    in
     map_stmt stmt ~f:(function
       | Expression
           (BinaryOp
@@ -658,6 +675,155 @@ let recover_condition_declarations stmt =
           Expression (AssignOp (PSEUDO_REF_ASSIGN, Var (LocalPage, v), rhs))
       | stmt -> stmt)
 
+(* The expressions of a statement, except the expressions of its child
+   statements. *)
+let own_expressions = function
+  | VarDecl (_, Some (_, e))
+  | Expression e
+  | IfElse (e, _, _)
+  | While (e, _)
+  | DoWhile (_, { txt = e; _ })
+  | Switch (_, e, _)
+  | Return (Some e)
+  | Msg (_, Some e)
+  | Assert e ->
+      [ e ]
+  | For (_, cond, inc, _) -> List.filter_opt [ cond; inc ]
+  | ForEach { array; _ } -> [ array ]
+  | VarDecl (_, None)
+  | Label _ | Block _ | Break | Continue | Goto _
+  | Return None
+  | ScenarioJump _
+  | Msg (_, None) ->
+      []
+
+(* The child statements of a statement, in the order of the source. *)
+let children = function
+  | Block stmts -> List.rev stmts
+  | IfElse (_, s1, s2) -> [ s1; s2 ]
+  | While (_, s) | DoWhile (s, _) | Switch (_, _, s) | ForEach { body = s; _ }
+    ->
+      [ s ]
+  | For (init, _, _, body) -> Option.to_list init @ [ body ]
+  | VarDecl _ | Expression _ | Label _ | Break | Continue | Goto _ | Return _
+  | ScenarioJump _ | Msg _ | Assert _ ->
+      []
+
+(* A reference variable has no code for its declaration, so the decompiler
+   declares it at its first assignment. When the variable is used outside the
+   scope of that statement, the declaration moves to the innermost block that
+   contains all the uses, before the first statement of the block that uses
+   the variable. The first assignment becomes v <- e. *)
+let hoist_ref_var_decls stmt =
+  (* A path is the list of the statements from the root to a statement. *)
+  let decls = ref [] and uses = ref [] in
+  let rec visit path (s : statement loc) =
+    let path = path @ [ s ] in
+    (match s.txt with
+    | VarDecl (({ type_ = Ref _; _ } as v), _) ->
+        decls := (v, s, path) :: !decls
+    | _ -> ());
+    List.iter (own_expressions s.txt)
+      ~f:
+        (walk_expr ~lvalue_cb:(function
+          | Var (LocalPage, v) -> uses := (v, path) :: !uses
+          | _ -> ()));
+    List.iter (children s.txt) ~f:(visit path)
+  in
+  visit [] stmt;
+  let rec common_prefix a b =
+    match (a, b) with
+    | x :: a, y :: b when phys_equal x y -> x :: common_prefix a b
+    | _ -> []
+  in
+  let is_block (s : statement loc) =
+    match s.txt with Block _ -> true | _ -> false
+  in
+  (* (variable, declaration, the child of the block before which the variable
+     is declared) *)
+  let moves =
+    List.filter_map !decls ~f:(fun (v, decl, decl_path) ->
+        if List.count !decls ~f:(fun (v', _, _) -> phys_equal v v') > 1 then
+          None
+        else
+          let paths =
+            decl_path
+            :: List.filter_map !uses ~f:(fun (v', path) ->
+                Option.some_if (phys_equal v v') path)
+          in
+          let common = List.reduce_exn paths ~f:common_prefix in
+          (* The scope of the declaration. The scope of the init clause of a
+             for-statement is the scope of the for-statement. *)
+          let scope =
+            match List.rev decl_path with
+            | _
+              :: ({ txt = For (Some init, _, _, _); _ } as _for)
+              :: parent :: _
+              when phys_equal init decl ->
+                Some parent
+            | _ :: parent :: _ -> Some parent
+            | _ -> None
+          in
+          match scope with
+          | Some scope when List.mem common scope ~equal:phys_equal -> None
+          | _ -> (
+              match List.last (List.filter common ~f:is_block) with
+              | None -> None
+              | Some block ->
+                  let depth =
+                    fst
+                      (Option.value_exn
+                         (List.findi common ~f:(fun _ s -> phys_equal s block)))
+                  in
+                  let child =
+                    List.find_exn (children block.txt) ~f:(fun c ->
+                        List.exists paths ~f:(fun path ->
+                            match List.nth path (depth + 1) with
+                            | Some s -> phys_equal s c
+                            | None -> false))
+                  in
+                  Some (v, decl, child)))
+  in
+  if List.is_empty moves then stmt
+  else
+    let rec rebuild (s : statement loc) =
+      let txt =
+        match s.txt with
+        | VarDecl (v, init)
+          when List.exists moves ~f:(fun (_, decl, _) -> phys_equal decl s) ->
+            Option.value_map init ~default:(Block []) ~f:(fun (_, e) ->
+                Expression (AssignOp (PSEUDO_REF_ASSIGN, Var (LocalPage, v), e)))
+        | Block stmts ->
+            (* in reversed order *)
+            Block
+              (List.concat_map stmts ~f:(fun c ->
+                   let c' = rebuild c in
+                   let c' =
+                     match c'.txt with
+                     | Block [] when not (Poly.equal c.txt (Block [])) -> []
+                     | _ -> [ c' ]
+                   in
+                   c'
+                   @ List.filter_map moves ~f:(fun (v, _, child) ->
+                       Option.some_if (phys_equal child c)
+                         {
+                           txt = VarDecl (v, None);
+                           addr = c.addr;
+                           end_addr = c.addr;
+                         })))
+        | IfElse (e, s1, s2) -> IfElse (e, rebuild s1, rebuild s2)
+        | While (e, s) -> While (e, rebuild s)
+        | DoWhile (s, e) -> DoWhile (rebuild s, e)
+        | Switch (id, e, s) -> Switch (id, e, rebuild s)
+        | For (init, cond, inc, body) ->
+            For (Option.map init ~f:rebuild, cond, inc, rebuild body)
+        | ForEach r -> ForEach { r with body = rebuild r.body }
+        | txt -> txt
+      in
+      { s with txt }
+    in
+    rebuild stmt
+
 let apply_all_transforms stmt =
   stmt |> convert_ternary_op_to_null_coalescing |> simplify_null_coalescing
   |> recover_null_conditional_assignment |> expand_else_scope |> rename_labels
@@ -667,3 +833,4 @@ let apply_all_transforms stmt =
   |> remove_dummy_variable_assignment |> remove_vardecl_default_rhs
   |> fold_newline_func_to_msg |> remove_optional_arguments
   |> simplify_boolean_expr |> recover_condition_declarations
+  |> hoist_ref_var_decls

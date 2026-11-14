@@ -509,7 +509,85 @@ let contains_interface_expr expr iface =
   match iface with Load obj' -> contains_expr expr (RefTo obj') | _ -> false
 
 let insert_option expr obj =
-  let expr = subst expr obj (Option obj) in
-  match obj with
-  | Load lval -> subst expr (RefTo lval) (Option (RefTo lval))
-  | _ -> expr
+  (* An occurrence that already has the marker stays as it is. *)
+  let mark expr e =
+    subst (subst expr e (Option e)) (Option (Option e)) (Option e)
+  in
+  let expr = mark expr obj in
+  match obj with Load lval -> mark expr (RefTo lval) | _ -> expr
+
+(* Like insert_option, but not in the arguments of calls and in the values
+   of assignments: obj.f(obj.x) => obj?.f(obj.x) *)
+let insert_option_in_receiver expr obj =
+  let is_obj e =
+    Poly.equal e obj
+    || match obj with Load lval -> Poly.equal e (RefTo lval) | _ -> false
+  in
+  let rec rec_expr e =
+    if is_obj e then Option e
+    else
+      match e with
+      | Load l -> Load (rec_lvalue l)
+      | RefTo l -> RefTo (rec_lvalue l)
+      | Copy e -> Copy (rec_expr e)
+      | Option e' when is_obj e' -> e
+      | Option e -> Option (rec_expr e)
+      | Call (Method (r, f), args) -> Call (Method (rec_expr r, f), args)
+      | Call (Builtin2 (insn, r), args) ->
+          Call (Builtin2 (insn, rec_expr r), args)
+      | Call (Builtin (insn, l), args) ->
+          Call (Builtin (insn, rec_lvalue l), args)
+      | Call (Delegate (t, r), args) -> Call (Delegate (t, rec_expr r), args)
+      | Call ((HllFunc _ as f), r :: args) -> Call (f, rec_expr r :: args)
+      | BoundMethod (r, f) -> BoundMethod (rec_expr r, f)
+      (* A temporary variable that holds the value of a receiver *)
+      | AssignOp (insn, (Var (LocalPage, v) as l), rhs)
+        when Ain.Variable.is_dummy v ->
+          AssignOp (insn, l, rec_expr rhs)
+      | AssignOp (insn, l, rhs) -> AssignOp (insn, rec_lvalue l, rhs)
+      | BinaryOp (insn, lhs, rhs) -> BinaryOp (insn, rec_expr lhs, rhs)
+      | PropertySet r -> PropertySet { r with obj = rec_expr r.obj }
+      | e -> e
+  and rec_lvalue = function
+    | Member (r, v) -> Member (rec_expr r, v)
+    | Elem (r, i) -> Elem (rec_expr r, i)
+    | Slot (r, i) -> Slot (rec_expr r, i)
+    | Pointee r -> Pointee (rec_expr r)
+    | IncDec (fix, op, l) -> IncDec (fix, op, rec_lvalue l)
+    | l -> l
+  in
+  rec_expr expr
+
+(* True if [e] is [obj], or accesses a member or calls a method of a chain of
+   [obj]. *)
+let rec is_chain_of obj e =
+  Poly.equal e obj
+  || (match obj with Load lval -> Poly.equal e (RefTo lval) | _ -> false)
+  ||
+  match e with
+  | Option e | Copy e | TempRef (_, e) -> is_chain_of obj e
+  | Load l | RefTo l | Call (Builtin (_, l), _) -> is_lvalue_chain_of obj l
+  | Call (Method (r, _), _)
+  | Call (Builtin2 (_, r), _)
+  | Call (HllFunc _, r :: _)
+  | BoundMethod (r, _)
+  | PropertySet { obj = r; _ } ->
+      is_chain_of obj r
+  | AssignOp (_, Var (LocalPage, v), rhs) when Ain.Variable.is_dummy v ->
+      is_chain_of obj rhs
+  | AssignOp (_, l, _) -> is_lvalue_chain_of obj l
+  (* e.String() of an enum *)
+  | Call (Function f, r :: _)
+    when match String.lsplit2 f.name ~on:'@' with
+         | Some (enum, _) -> Hashtbl.mem Ain.ain.enum_by_name enum
+         | None -> false ->
+      is_chain_of obj r
+  (* e.String() of an int *)
+  | UnaryOp (I_STRING, r) -> is_chain_of obj r
+  (* a ?? obj?.m *)
+  | BinaryOp (PSEUDO_NULL_COALESCE, _, r) -> is_chain_of obj r
+  | _ -> false
+
+and is_lvalue_chain_of obj = function
+  | Member (r, _) | Elem (r, _) | Slot (r, _) | Pointee r -> is_chain_of obj r
+  | _ -> false

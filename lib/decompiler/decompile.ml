@@ -523,10 +523,13 @@ let inspect funcname ~print_addr =
     |> process_generated_constructors ~hll_types:(HllTypes.create ())
          ~setter_calls:(SetterCalls.create ()) structs
   in
+  let has_name (f : CodeSection.function_t) =
+    String.equal f.func.name funcname
+  in
   match
-    List.find_map files ~f:(fun (_, funcs) ->
-        List.find funcs ~f:(fun f ->
-            String.equal f.CodeSection.func.name funcname))
+    Option.first_some
+      (List.find_map files ~f:(fun (_, funcs) -> List.find funcs ~f:has_name))
+      (List.find (Hashtbl.data lambdas) ~f:has_name)
   with
   | None -> failwith ("cannot find function " ^ funcname)
   | Some f -> inspect_function f ~lambdas ~print_addr |> ignore

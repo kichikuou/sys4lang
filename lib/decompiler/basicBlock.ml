@@ -222,7 +222,10 @@ let strip_option = function Option obj -> obj | obj -> obj
 let null_coalesce ~obj ~conds (ok : state) (null : state) =
   match (ok.stack, null.stack) with
   | e1 :: es1, e2 :: es2
-    when Ain.ain.vers >= 11 && es1 == es2 && ok.stmts == null.stmts ->
+    when Ain.ain.vers >= 11 && es1 == es2 && ok.stmts == null.stmts
+         (* In AIN v12, obj === NULL ? b : a has the same code unless a is a
+            chain of obj. *)
+         && (Ain.ain.vers < 12 || is_chain_of (strip_option obj) e1) ->
       let obj = strip_option obj in
       Some
         {
@@ -295,7 +298,8 @@ let nullable_member_statement ~obj ~conds (ok : state) (null : state) =
           condition = conds;
           stack = Option obj :: es1;
           stmts =
-            { stmt with txt = Expression (insert_option expr obj) } :: stmts1;
+            { stmt with txt = Expression (insert_option_in_receiver expr obj) }
+            :: stmts1;
         }
   | [], ({ txt = Expression expr; _ } as stmt) :: stmts1, []
     when stmts1 == null.stmts -> (
@@ -306,7 +310,10 @@ let nullable_member_statement ~obj ~conds (ok : state) (null : state) =
               condition = conds;
               stack = [];
               stmts =
-                { stmt with txt = Expression (insert_option expr obj) }
+                {
+                  stmt with
+                  txt = Expression (insert_option_in_receiver expr obj);
+                }
                 :: stmts1;
             }
       | _ -> None)
@@ -348,21 +355,41 @@ let nullable_ref_chain ~obj ~conds (ok : state) (null : state) =
         }
   | _ -> None
 
+(* True if the chain checks [e], the value of a call, for null: a temporary
+   variable that holds an interface or a reference to an object, or a call that
+   returns an interface. *)
+let is_checked_value = function
+  | AssignOp
+      (_, Var (_, { type_ = IFace _ | Ref (Struct _ | Array _ | String); _ }), _)
+    ->
+      true
+  | Call
+      ( ( Function { return_type = IFace _; _ }
+        | Method (_, { return_type = IFace _; _ }) ),
+        _ ) ->
+      true
+  | _ -> false
+
 (* obj?.fat_value -- like nullable_member_value, but the marker was already
    Option-wrapped by the merge of an inner ?. of the chain:
      ok: [Option e; e2; e | t]   null: [-1; -1; -1 | t]   (e refers to obj)
-     => [Option obj; e2; e | t] *)
+     => [Option obj; e2; e | t]
+   When e is a checked value of a call, a use of e after the merge is also
+   null-conditional:
+     => [Option e{obj -> Option obj}; e2; e{obj -> Option obj} | t] *)
 let chained_nullable_fat_value ~obj ~conds (ok : state) (null : state) =
   match (ok.stack, null.stack) with
   | Option e :: e2 :: e' :: es1, Number -1l :: Number -1l :: Number -1l :: es2
     when Poly.equal e e' && es1 == es2
          && contains_interface_expr e (strip_option obj) ->
-      Some
-        {
-          condition = conds;
-          stack = make_option obj :: e2 :: e' :: es1;
-          stmts = ok.stmts;
-        }
+      let obj' = strip_option obj in
+      let stack =
+        if is_checked_value e && not (Poly.equal e obj') then
+          let e = insert_option e obj' in
+          Option e :: e2 :: e :: es1
+        else make_option obj :: e2 :: e' :: es1
+      in
+      Some { condition = conds; stack; stmts = ok.stmts }
   | _ -> None
 
 (* The ok path stored obj into a <dummy : 右辺値参照化用> variable and left a
