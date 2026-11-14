@@ -47,4 +47,7 @@ type t = {
     the class gives its body. *)
 val is_accessor : Decompiled.function_t -> bool
 
+(** The name of the event whose backing field is [v]. *)
+val event_name : Ain.Variable.t -> string option
+
 val restore : SetterCalls.t -> Decompiled.struct_t -> t

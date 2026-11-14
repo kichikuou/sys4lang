@@ -102,6 +102,11 @@ let pr_char out c =
 let strip_class_name s =
   match String.lsplit2 s ~on:'@' with None -> s | Some (_, right) -> right
 
+(* The name of a member in the source. An event without accessors has the
+   backing field "<name>". *)
+let member_name (v : Ain.Variable.t) =
+  Option.value (ClassDecl.event_name v) ~default:v.name
+
 (* strip_qualifiers "a::b::c" returns "c" *)
 let strip_qualifiers name =
   match String.rindex name ':' with
@@ -259,14 +264,16 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
     method private pr_lvalue prec out lval =
       match lval with
       | NullPlace -> print_string out "NULL"
-      | Var (StructPage, var) -> bprintf out "this.%s" var.name
+      | Var (StructPage, var) -> bprintf out "this.%s" (member_name var)
       | Var (_, var) -> print_string out var.name
       | Elem (array, index) ->
           bprintf out "%a[%a]"
             (self#pr_expr (prec_value PREC_DOT))
             array (self#pr_expr 0) index
       | Member (obj, memb) ->
-          bprintf out "%a.%s" (self#pr_expr (prec_value PREC_DOT)) obj memb.name
+          bprintf out "%a.%s"
+            (self#pr_expr (prec_value PREC_DOT))
+            obj (member_name memb)
       | Pointee e -> self#pr_expr (prec_value PREC_DOT) out e
       | Slot _ as lval ->
           failwith ("pr_lvalue: unresolved Slot " ^ show_lvalue lval)
@@ -303,6 +310,10 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           with
           | Some func -> self#print_function ~as_lambda:true func
           | None -> Printf.failwithf "unresolved lambda %s" func.name ())
+      | BoundMethod (expr, { kind = Adder name | Remover name; _ }) ->
+          bprintf out "%a.%s"
+            (self#pr_expr (prec_value PREC_DOT))
+            expr (strip_class_name name)
       | BoundMethod (Number -1l, f) ->
           bprintf out "&%s" (Ain.Function.parse_name f).name
       | BoundMethod (expr, f) ->
@@ -378,6 +389,14 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           bprintf out "%a.%s"
             (self#pr_expr (prec_value PREC_DOT))
             expr (strip_class_name name)
+      | Call (Method (expr, ({ kind = Adder _; _ } as f)), [ rhs ]) ->
+          self#pr_binary_op parent_op prec (operator DG_PLUSA)
+            (BoundMethod (expr, f))
+            rhs
+      | Call (Method (expr, ({ kind = Remover _; _ } as f)), [ rhs ]) ->
+          self#pr_binary_op parent_op prec (operator DG_MINUSA)
+            (BoundMethod (expr, f))
+            rhs
       | Call (HllFunc (hll, f), obj :: args) when is_builtin_hll hll ->
           bprintf out "%a.%s(%a)"
             (self#pr_expr (prec_value PREC_DOT))
