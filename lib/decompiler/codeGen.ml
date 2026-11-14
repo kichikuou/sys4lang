@@ -147,6 +147,9 @@ let strip_qualifiers name =
   | None -> name
   | Some i -> String.sub name ~pos:(i + 1) ~len:(String.length name - i - 1)
 
+(* The name of the constructor of a class: the name of the class without its
+   type arguments and qualifiers. *)
+let class_name name = strip_qualifiers (Template.base_name name)
 let pr_array_rank out rank = if rank > 1 then bprintf out "%@%d" rank
 
 let pr_number out = function
@@ -214,6 +217,11 @@ let operator insn =
   | op ->
       Printf.failwithf "cannot print operator for %s" (show_instruction op) ()
 
+(* The number of the parameters in the source. The second slot of a two-slot
+   parameter is a void variable. *)
+let nr_params (params : Ain.Variable.t list) =
+  List.count params ~f:(fun v -> match v.type_ with Void -> false | _ -> true)
+
 let pr_param_list pr_var out (params : Ain.Variable.t list) =
   let params =
     List.filter params ~f:(fun arg ->
@@ -265,13 +273,95 @@ let debug_info_to_json dbginfo =
       ("mappings", `List mappings);
     ]
 
+(* A name with type arguments, as the source has it. *)
+let plain_name name =
+  match if Ain.ain.vers >= 12 then Template.pieces name else None with
+  | None -> name
+  | Some pieces ->
+      String.concat
+        (List.map pieces ~f:(function
+          | Literal s -> s
+          | Arguments ts ->
+              Template.argument_list
+                (List.map ts ~f:Template.type_name_to_string)))
+
+let rec pr_plain_type out = function
+  | Any -> failwith "unresolved type"
+  | Char -> failwith "variables cannot have Char type"
+  | Int -> print_string out "int"
+  | Float -> print_string out "float"
+  | String -> print_string out "string"
+  | Bool -> print_string out "bool"
+  | LongInt -> print_string out "lint"
+  | Void -> print_string out "void"
+  | Struct n | IFace n ->
+      print_string out
+        (if n < 0 then "struct" else plain_name Ain.ain.strt.(n).name)
+  | Array Any -> print_string out "array"
+  | Array t when Ain.ain.vers >= 11 ->
+      let elem = Buffer.create 16 in
+      pr_plain_type elem t;
+      (* ">>" is a shift operator. *)
+      let sep =
+        if String.is_suffix (Buffer.contents elem) ~suffix:">" then " " else ""
+      in
+      bprintf out "array<%s%s>" (Buffer.contents elem) sep
+  | Array _ as t ->
+      print_string out "array@";
+      let base, rank = Type.array_base_and_rank t in
+      pr_plain_type out base;
+      pr_array_rank out rank
+  | Ref t | VarRef t ->
+      print_string out "ref ";
+      pr_plain_type out t
+  | IMainSystem -> print_string out "IMainSystem"
+  | FuncType ftv -> (
+      match Type.TypeVar.get_value ftv with
+      | Id (n, _) -> print_string out (plain_name Ain.ain.fnct.(n).name)
+      | Type t ->
+          (* Output the first functype matching the inferred type *)
+          let ft =
+            Array.find_exn Ain.ain.fnct ~f:(fun ft ->
+                Poly.(t = Ain.FuncType.to_type ft))
+          in
+          print_string out (plain_name ft.name)
+      | Var -> print_string out "unknown_functype")
+  | StructMember _ -> failwith "cannot happen"
+  | Delegate dtv -> (
+      match Type.TypeVar.get_value dtv with
+      | Id (n, _) -> print_string out (plain_name Ain.ain.delg.(n).name)
+      | Type t ->
+          (* Output the first delegate type matching the inferred type *)
+          let dt =
+            Array.find_exn Ain.ain.delg ~f:(fun ft ->
+                Poly.(t = Ain.FuncType.to_type ft))
+          in
+          print_string out (plain_name dt.name)
+      | Var -> print_string out "unknown_delegate")
+  | HllParam -> print_string out "hll_param"
+  | Option t -> bprintf out "option<%a>" pr_plain_type t
+  | Enum n | Enum2 n -> print_string out Ain.ain.enum.(n)
+  | HllFunc -> print_string out "hll_func"
+
+let type_string t =
+  let buf = Buffer.create 16 in
+  pr_plain_type buf t;
+  Buffer.contents buf
+
 type project_t = { name : string; output_dir : string; ain_minor_version : int }
 
 class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
   ?(enums : enum_t array = [||]) (file : string) =
   object (self)
-    val out = Buffer.create 4096
+    val mutable out = Buffer.create 4096
     val mutable line = 1
+
+    (* How the names of types are printed. It is not plain only while
+       print_templates prints an instance of a template. *)
+    val mutable names = Template.Names.plain
+
+    (* True while the output goes to a scratch buffer. *)
+    val mutable recording = false
     val mutable indent = 0
     val current_function = Stack.create ()
 
@@ -292,7 +382,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       indent <- indent - delta
 
     method private addr_and_indent addr =
-      if addr > 0 then add_debug_info dbginfo addr file line;
+      if addr > 0 && not recording then add_debug_info dbginfo addr file line;
       if print_addr then bprintf out "/* %08x */" addr;
       self#print_indent
 
@@ -342,9 +432,9 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           | Some (name, _) -> bprintf out "%s::%s" enums.(e).name name
           | None -> bprintf out "%ld" n)
       | String s -> bprintf out "\"%s\"" (escape_dq s)
-      | FuncAddr f -> bprintf out "&%s" f.name
+      | FuncAddr f -> bprintf out "&%a" (self#pr_name ~decl:false) f.name
       | MemberPointer (struc, slot) ->
-          bprintf out "&%s::%s" Ain.ain.strt.(struc).name
+          bprintf out "&%a::%s" self#pr_type (Struct struc)
             Ain.ain.strt.(struc).members.(slot).name
       | BoundMethod (_, ({ kind = Lambda; _ } as func)) -> (
           match
@@ -358,22 +448,23 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             (self#pr_expr (prec_value PREC_DOT))
             expr (strip_class_name name)
       | BoundMethod (Number -1l, f) ->
-          bprintf out "&%s" (Ain.Function.parse_name f).name
+          bprintf out "&%a" (self#pr_name ~decl:false)
+            (Ain.Function.parse_name f).name
       | BoundMethod (expr, f) ->
           let method_name =
             (Ain.Function.parse_name f).name
             |> String.chop_suffix_if_exists ~suffix:"::set"
           in
-          bprintf out "%a.%s"
+          bprintf out "%a.%a"
             (self#pr_expr (prec_value PREC_DOT))
-            expr method_name
+            expr (self#pr_name ~decl:false) method_name
       | Load lval -> self#pr_lvalue prec out lval
       | RefTo lval -> self#pr_lvalue prec out lval
       | TempRef (_, e) -> self#pr_expr ?parent_op prec out e
       | New { struc; func = -1; args = [] } ->
-          bprintf out "new %s" Ain.ain.strt.(struc).name
+          bprintf out "new %a" self#pr_type (Struct struc)
       | New { struc; args; _ } ->
-          bprintf out "new %s(%a)" Ain.ain.strt.(struc).name self#pr_arg_list
+          bprintf out "new %a(%a)" self#pr_type (Struct struc) self#pr_arg_list
             args
       | ArrayLiteral es -> bprintf out "[%a]" self#pr_arg_list es
       | Copy expr -> self#pr_expr ?parent_op prec out expr
@@ -473,9 +564,9 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             (BoundMethod (obj, func))
             rhs
       | InterfaceCast (sno, expr) ->
-          bprintf out "%s(%a)" Ain.ain.strt.(sno).name (self#pr_expr 0) expr
+          bprintf out "%a(%a)" self#pr_type (Struct sno) (self#pr_expr 0) expr
       | EnumCast (enum, expr) ->
-          bprintf out "%s(%a)" Ain.ain.enum.(enum) (self#pr_expr 0) expr
+          bprintf out "%a(%a)" self#pr_type (Enum enum) (self#pr_expr 0) expr
       | CondDecl (v, expr) ->
           bprintf out "interface %s = %a" (variable_name v) (self#pr_expr 0)
             expr
@@ -503,15 +594,15 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
 
     method private pr_callable out =
       function
-      | Function func -> print_string out func.name
+      | Function func -> self#pr_name out func.name
       | FuncPtr (_, e) -> self#pr_expr (prec_value PREC_DOT) out e
       | Delegate (_, e) -> self#pr_expr (prec_value PREC_DOT) out e
       | SysCall n -> print_string out syscalls.(n).name
       | HllFunc (lib, func) -> bprintf out "%s.%s" lib func.name
       | Method (expr, func) ->
-          bprintf out "%a.%s"
+          bprintf out "%a.%a"
             (self#pr_expr (prec_value PREC_DOT))
-            expr
+            expr (self#pr_name ~decl:false)
             (strip_class_name func.name)
       | Builtin (insn, lval) ->
           bprintf out "%a.%s"
@@ -525,64 +616,26 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
     method private pr_arg_list out args =
       print_list ", " (self#pr_expr 0) out args
 
-    method private pr_type out =
-      function
-      | Any -> failwith "unresolved type"
-      | Char -> failwith "variables cannot have Char type"
-      | Int -> print_string out "int"
-      | Float -> print_string out "float"
-      | String -> print_string out "string"
-      | Bool -> print_string out "bool"
-      | LongInt -> print_string out "lint"
-      | Void -> print_string out "void"
-      | Struct n | IFace n ->
-          print_string out (if n < 0 then "struct" else Ain.ain.strt.(n).name)
-      | Array Any -> print_string out "array"
-      | Array t when Ain.ain.vers >= 11 ->
-          let elem = Buffer.create 16 in
-          self#pr_type elem t;
-          (* ">>" is a shift operator. *)
-          let sep =
-            if String.is_suffix (Buffer.contents elem) ~suffix:">" then " "
-            else ""
-          in
-          bprintf out "array<%s%s>" (Buffer.contents elem) sep
-      | Array _ as t ->
-          print_string out "array@";
-          let base, rank = Type.array_base_and_rank t in
-          self#pr_type out base;
-          pr_array_rank out rank
-      | Ref t | VarRef t ->
-          print_string out "ref ";
-          self#pr_type out t
-      | IMainSystem -> print_string out "IMainSystem"
-      | FuncType ftv -> (
-          match Type.TypeVar.get_value ftv with
-          | Id (n, _) -> print_string out Ain.ain.fnct.(n).name
-          | Type t ->
-              (* Output the first functype matching the inferred type *)
-              let ft =
-                Array.find_exn Ain.ain.fnct ~f:(fun ft ->
-                    Poly.(t = Ain.FuncType.to_type ft))
-              in
-              print_string out ft.name
-          | Var -> print_string out "unknown_functype")
-      | StructMember _ -> failwith "cannot happen"
-      | Delegate dtv -> (
-          match Type.TypeVar.get_value dtv with
-          | Id (n, _) -> print_string out Ain.ain.delg.(n).name
-          | Type t ->
-              (* Output the first delegate type matching the inferred type *)
-              let dt =
-                Array.find_exn Ain.ain.delg ~f:(fun ft ->
-                    Poly.(t = Ain.FuncType.to_type ft))
-              in
-              print_string out dt.name
-          | Var -> print_string out "unknown_delegate")
-      | HllParam -> print_string out "hll_param"
-      | Option t -> bprintf out "option<%a>" self#pr_type t
-      | Enum n | Enum2 n -> print_string out Ain.ain.enum.(n)
-      | HllFunc -> print_string out "hll_func"
+    (* Prints the name of a type. *)
+    method private pr_type out t =
+      let name = type_string t in
+      print_string out
+        (if Template.Names.is_plain names then name
+         else Template.Names.print names (Template.parse_type_name name))
+
+    (* Prints a name that can have type arguments. [decl] is true for the name
+       of the declaration that is being printed. *)
+    method private pr_name ?(decl = false) out name =
+      match if Ain.ain.vers >= 12 then Template.pieces name else None with
+      | None -> print_string out name
+      | Some pieces ->
+          List.iter pieces ~f:(function
+            | Literal s -> print_string out s
+            | Arguments ts ->
+                List.foldi ts ~init:[] ~f:(fun k strings t ->
+                    Template.Names.print names ?param:(Option.some_if decl k) t
+                    :: strings)
+                |> List.rev |> Template.argument_list |> print_string out)
 
     method private pr_vartype out (arg : Ain.Variable.t) =
       bprintf out "%a" self#pr_type arg.type_
@@ -599,6 +652,57 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       self#pr_vardecl out arg;
       Option.iter (from_ain_variable arg).initval ~f:(fun e ->
           bprintf out " = %a" (self#pr_expr 0) e)
+
+    (* Prints with [f] to a scratch buffer, with holes in place of the names
+       of types. *)
+    method private record f =
+      let saved_out = out and saved_line = line in
+      let scratch = Buffer.create 256 and holes = Template.Names.holes () in
+      out <- scratch;
+      names <- holes;
+      recording <- true;
+      Exn.protect ~f ~finally:(fun () ->
+          out <- saved_out;
+          line <- saved_line;
+          names <- Template.Names.plain;
+          recording <- false);
+      (Buffer.contents scratch, Template.Names.recorded holes)
+
+    method print_templates :
+        'a.
+        instance:('a -> Template.instance option) ->
+        print:('a -> unit) ->
+        'a list ->
+        unit =
+      fun ~instance ~print items ->
+        let template_of item =
+          Option.map (instance item) ~f:(fun (i : Template.instance) ->
+              i.template)
+        in
+        let print_group group =
+          List.map group ~f:(fun item ->
+              let text, names = self#record (fun () -> print item) in
+              let arguments =
+                (Option.value_exn (instance item) : Template.instance).arguments
+              in
+              (item, { Template.arguments; text; names }))
+          |> Template.restore
+          |> List.iter ~f:(fun (item, strings) ->
+              names <- Template.Names.filled strings;
+              Exn.protect
+                ~f:(fun () -> print item)
+                ~finally:(fun () -> names <- Template.Names.plain))
+        in
+        let printed = Hash_set.Poly.create () in
+        List.iter items ~f:(fun item ->
+            match template_of item with
+            | Some template when Template.Names.is_plain names ->
+                if not (Hash_set.mem printed template) then (
+                  Hash_set.add printed template;
+                  print_group
+                    (List.filter items ~f:(fun i ->
+                         Poly.equal (template_of i) (Some template))))
+            | _ -> print item)
 
     method print_function ?(as_lambda = false) (func : function_t) =
       self#print_func_signature ~as_lambda func;
@@ -782,15 +886,18 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       (if not as_lambda then
          match func with
          | { struc = Some (struc : Ain.Struct.t); _ } ->
+             let pr_name = self#pr_name ~decl:true in
              if String.equal func.name "0" then
-               bprintf out "%s::%s" struc.name (strip_qualifiers struc.name)
+               bprintf out "%a::%s" pr_name struc.name (class_name struc.name)
              else if String.equal func.name "1" then
-               bprintf out "%s::~%s" struc.name (strip_qualifiers struc.name)
+               bprintf out "%a::~%s" pr_name struc.name (class_name struc.name)
              else
-               bprintf out "%a %s::%s" self#pr_type return_type struc.name
-                 func.name
+               bprintf out "%a %a::%a" self#pr_type return_type pr_name
+                 struc.name pr_name func.name
          | { func = { kind = Label; _ }; _ } -> bprintf out "#%s" func.name
-         | _ -> bprintf out "%a %s" self#pr_type return_type func.name);
+         | _ ->
+             bprintf out "%a %a" self#pr_type return_type
+               (self#pr_name ~decl:true) func.name);
       (* Default arguments of a method are allowed only in its class
          declaration. *)
       let pr_param =
@@ -825,7 +932,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
 
     method print_class_decl (decl : ClassDecl.t) =
       let struc = decl.struc in
-      bprintf out "class %s" struc.struc.name;
+      bprintf out "class %a" (self#pr_name ~decl:true) struc.struc.name;
       if not (Array.is_empty struc.struc.interfaces) then (
         bprintf out " implements ";
         print_list ", "
@@ -866,22 +973,35 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
         |> ignore;
         Stack.pop_exn current_function |> ignore
       in
+      (* The name of a method in the declaration of its class. *)
+      let own_name (func : function_t) =
+        match ClassDecl.static_method func.func with
+        | Some (_, name) -> name
+        | None -> func.name
+      in
+      let print_method (func : function_t) =
+        let pr_name = self#pr_name ~decl:true in
+        self#print_indent;
+        (match ClassDecl.static_method func.func with
+        | Some (_, name) ->
+            bprintf out "static %a %a" self#pr_type func.func.return_type
+              pr_name name
+        | None when String.equal func.name "0" ->
+            bprintf out "%s" (class_name struc.struc.name)
+        | None when String.equal func.name "1" ->
+            bprintf out "~%s" (class_name struc.struc.name)
+        | None ->
+            bprintf out "%a %a" self#pr_type func.func.return_type pr_name
+              func.name);
+        self#println "(%a);"
+          (pr_param_list self#pr_param)
+          (Ain.Function.args func.func)
+      in
       let print_methods () =
-        List.iter decl.methods ~f:(fun func ->
-            self#print_indent;
-            (match ClassDecl.static_method func.func with
-            | Some (_, name) ->
-                bprintf out "static %a %s" self#pr_type func.func.return_type
-                  name
-            | None when String.equal func.name "0" ->
-                bprintf out "%s" (strip_qualifiers struc.struc.name)
-            | None when String.equal func.name "1" ->
-                bprintf out "~%s" (strip_qualifiers struc.struc.name)
-            | None ->
-                bprintf out "%a %s" self#pr_type func.func.return_type func.name);
-            self#println "(%a);"
-              (pr_param_list self#pr_param)
-              (Ain.Function.args func.func))
+        self#print_templates decl.methods ~print:print_method
+          ~instance:(fun func ->
+            Template.instance_of (own_name func)
+              ~nr_params:(nr_params (Ain.Function.args func.func)))
       in
       self#with_indent (fun () ->
           print_members ();
@@ -947,7 +1067,8 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
     method print_functype_decl keyword (ft : Ain.FuncType.t) =
       if String.contains ft.name '@' then ()
       else (
-        bprintf out "%s %a %s " keyword self#pr_type ft.return_type ft.name;
+        bprintf out "%s %a %a " keyword self#pr_type ft.return_type
+          (self#pr_name ~decl:true) ft.name;
         match Ain.FuncType.args ft with
         | [] -> self#println "(void);"
         | args -> self#println "(%a);" (pr_param_list self#pr_vartype) args)

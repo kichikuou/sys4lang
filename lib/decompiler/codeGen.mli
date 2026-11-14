@@ -23,6 +23,9 @@ type debug_info
 
 val create_debug_info : unit -> debug_info
 
+(** The number of the parameters of a function in the source. *)
+val nr_params : Ain.Variable.t list -> int
+
 type project_t = { name : string; output_dir : string; ain_minor_version : int }
 
 class code_printer :
@@ -34,6 +37,17 @@ object
   method get_buffer : Buffer.t
   method print_newline : unit
   method print_function : ?as_lambda:bool -> function_t -> unit
+
+  (** Prints [items] with [print]. The items that are instances of one template
+      are printed once, as the template, in place of the first of them.
+      [instance] tells if an item is an instance of a template. *)
+  method print_templates :
+    'a.
+    instance:('a -> Template.instance option) ->
+    print:('a -> unit) ->
+    'a list ->
+    unit
+
   method print_class_decl : ClassDecl.t -> unit
   method print_interface_decl : ClassDecl.Interface.t -> unit
   method print_enum_decl : enum_t -> unit

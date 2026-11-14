@@ -296,6 +296,74 @@ let is_rance7_bad_function (f : Decompiled.function_t) =
   | _ -> false
 [@@ocamlformat "disable"]
 
+(* In Rance10, lambdas in the static methods of SkillEffectProcessLeaderState
+   call the method IsExistExceptSkill of this. A static method has no this, so
+   the source cannot have these calls. The method does not use this. Its body
+   moves to a new static method, which the method and the lambdas call. *)
+let fix_rance10_lambdas_in_static_methods (structs : Decompiled.struct_t array)
+    srcs =
+  let method_name = "SkillEffectProcessLeaderState@IsExistExceptSkill"
+  and static_name =
+    "SkillEffectProcessLeaderState::IsExistExceptSkill_static"
+  in
+  let find name =
+    List.find_map srcs ~f:(fun (_, funcs) ->
+        List.find funcs ~f:(fun (f : Decompiled.function_t) ->
+            String.equal f.func.name name))
+  in
+  match (find method_name, find static_name) with
+  | Some ({ struc = Some struc; _ } as original), None ->
+      Stdio.eprintf "Warning: Moving the body of %s to %s\n" method_name
+        static_name;
+      let static_func = { original.func with id = -1; name = static_name } in
+      let static_method =
+        { original with func = static_func; struc = None; name = static_name }
+      in
+      let forwarding_call =
+        Ast.Call
+          ( Function static_func,
+            List.map (Ain.Function.args original.func) ~f:(fun v ->
+                Ast.Load (Var (LocalPage, v))) )
+      in
+      let forwarder =
+        {
+          original with
+          body =
+            {
+              original.body with
+              txt =
+                Block
+                  [ { original.body with txt = Return (Some forwarding_call) } ];
+            };
+          lambdas = [];
+        }
+      in
+      let rec call_static (lambda : Decompiled.function_t) =
+        {
+          lambda with
+          body =
+            Ast.map_expr lambda.body ~f:(function
+              | Call (Method (Page StructPage, m), args)
+                when m.id = original.func.id ->
+                  Call (Function static_func, args)
+              | e -> e);
+          lambdas = List.map lambda.lambdas ~f:call_static;
+        }
+      in
+      let fix (f : Decompiled.function_t) =
+        if phys_equal f original then [ forwarder; static_method ]
+        else if Option.is_some (ClassDecl.static_method f.func) then
+          [ { f with lambdas = List.map f.lambdas ~f:call_static } ]
+        else [ f ]
+      in
+      let s = structs.(struc.id) in
+      s.methods <-
+        List.concat_map s.methods ~f:(fun f ->
+            if phys_equal f original then [ f; static_method ] else [ f ]);
+      List.map srcs ~f:(fun (fname, funcs) ->
+          (fname, List.concat_map funcs ~f:fix))
+  | _ -> srcs
+
 let process_generated_constructors ~hll_types ~setter_calls
     (structs : Decompiled.struct_t array) (parsed : CodeSection.t) =
   {
@@ -491,6 +559,7 @@ let decompile ~move_to_original_file ~continue_on_error =
   in
   let srcs = synthesize_scenario_labels code srcs in
   Array.iter structs ~f:(fun s -> s.methods <- List.rev s.methods);
+  let srcs = fix_rance10_lambdas_in_static_methods structs srcs in
   let ain_minor_version = determine_ain_minor_version code in
   {
     srcs;
@@ -550,7 +619,11 @@ let export ~print_addr decompiled ain_path write_to_file =
   in
   generate "constants.jaf" (fun pr -> pr#print_constants);
   generate "classes.jaf" (fun pr ->
-      Array.iter decompiled.structs ~f:(fun struc ->
+      pr#print_templates
+        (Array.to_list decompiled.structs)
+        ~instance:(fun (struc : Decompiled.struct_t) ->
+          Template.instance_of struc.struc.name ~nr_params:0)
+        ~print:(fun struc ->
           if List.is_empty struc.struc.implementers then
             pr#print_class_decl
               (ClassDecl.restore decompiled.setter_calls struc)
@@ -563,8 +636,16 @@ let export ~print_addr decompiled ain_path write_to_file =
           pr#print_newline);
       Array.iter Ain.ain.fnct ~f:(fun ft ->
           pr#print_functype_decl "functype" ft);
-      Array.iter Ain.ain.delg ~f:(fun ft ->
-          pr#print_functype_decl "delegate" ft));
+      (* The source does not declare the instances of DG_Func. *)
+      let is_dg_func (ft : Ain.FuncType.t) =
+        Ain.ain.vers >= 12 && String.is_prefix ft.name ~prefix:"DG_Func<"
+      in
+      pr#print_templates
+        (List.filter (Array.to_list Ain.ain.delg) ~f:(Fn.non is_dg_func))
+        ~instance:(fun (ft : Ain.FuncType.t) ->
+          Template.instance_of ft.name
+            ~nr_params:(CodeGen.nr_params (Ain.FuncType.args ft)))
+        ~print:(pr#print_functype_decl "delegate"));
   generate "globals.jaf" (fun pr ->
       pr#print_globals decompiled.globals decompiled.global_lambdas);
   Array.iter Ain.ain.hll0 ~f:(fun hll ->
@@ -572,12 +653,37 @@ let export ~print_addr decompiled ain_path write_to_file =
         ("HLL/" ^ hll.name ^ ".hll")
         (fun pr -> pr#print_hll decompiled.hll_types hll));
   generate "HLL\\hll.inc" (fun pr -> pr#print_hll_inc);
+  (* The instances of a function template are printed in the file of the
+     first instance. *)
+  let instance (f : Decompiled.function_t) =
+    Template.instance_of f.func.name
+      ~nr_params:(CodeGen.nr_params (Ain.Function.args f.func))
+  in
+  let instances = Hashtbl.Poly.create () in
+  List.iter decompiled.srcs ~f:(fun (_, funcs) ->
+      List.iter funcs ~f:(fun f ->
+          Option.iter (instance f) ~f:(fun i ->
+              Hashtbl.add_multi instances ~key:i.template ~data:f)));
+  Hashtbl.map_inplace instances ~f:List.rev;
+  let instances_of (f : Decompiled.function_t) =
+    match instance f with
+    | None -> [ f ]
+    | Some i -> (
+        match Hashtbl.find_exn instances i.template with
+        | first :: _ as all when phys_equal first f -> all
+        | _ -> [])
+  in
   List.iter decompiled.srcs ~f:(fun (fname, funcs) ->
-      if not (List.is_empty funcs) then
+      let groups =
+        List.map funcs ~f:instances_of |> List.filter ~f:(Fn.non List.is_empty)
+      in
+      if not (List.is_empty groups) then
         generate fname (fun pr ->
-            List.iter funcs ~f:(fun func ->
-                pr#print_function func;
-                pr#print_newline)));
+            List.iter groups
+              ~f:
+                (pr#print_templates ~instance ~print:(fun func ->
+                     pr#print_function func;
+                     pr#print_newline))));
   generate ~add_to_inc:false "main.inc" (fun pr ->
       pr#print_inc (List.rev !sources));
   let project : CodeGen.project_t =
