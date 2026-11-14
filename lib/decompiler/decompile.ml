@@ -432,7 +432,7 @@ let decompile ~move_to_original_file ~continue_on_error =
     let open CodeSection in
     CodeSection.parse code
     |> remove_overridden_functions ~move_to_original_file
-    |> fix_or_remove_known_broken_functions
+    |> remove_readonly_versions |> fix_or_remove_known_broken_functions
     (* For vtable analysis, generated constructors need to be processed first. *)
     |> process_generated_constructors ~hll_types ~setter_calls structs
   in

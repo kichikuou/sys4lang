@@ -43,4 +43,8 @@ val parse : Instructions.instruction Loc.loc list -> t
    When [move_to_original_file] is true, the effective definition is moved to
    the location where the function was first defined. *)
 val remove_overridden_functions : move_to_original_file:bool -> t -> t
+
+(* In AIN v12, a method can have a readonly version, a function with the same
+   name and type. This function keeps the first of such functions. *)
+val remove_readonly_versions : t -> t
 val fix_or_remove_known_broken_functions : t -> t

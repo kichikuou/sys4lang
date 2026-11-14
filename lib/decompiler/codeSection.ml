@@ -187,6 +187,37 @@ let remove_overridden_functions ~move_to_original_file parsed =
              if List.is_empty funcs then None else Some (fname, funcs)));
   }
 
+let remove_readonly_versions parsed =
+  if Ain.ain.vers < 12 then parsed
+  else
+    let kept = Hashtbl.create (module String) in
+    let is_readonly_version (f : Ain.Function.t) =
+      let same_type (f' : Ain.Function.t) =
+        Poly.equal (Ain.Function.to_type f) (Ain.Function.to_type f')
+      in
+      match List.find (Hashtbl.find_multi kept f.name) ~f:same_type with
+      | Some _ -> true
+      | None ->
+          Hashtbl.add_multi kept ~key:f.name ~data:f;
+          false
+    in
+    let readonly_versions =
+      Array.filter_map Ain.ain.func ~f:(fun f ->
+          match f.kind with
+          | Lambda -> None
+          | _ -> if is_readonly_version f then Some f.id else None)
+      |> Array.to_list
+      |> Hash_set.of_list (module Int)
+    in
+    {
+      parsed with
+      files =
+        List.map parsed.files ~f:(fun (fname, funcs) ->
+            ( fname,
+              List.filter funcs ~f:(fun f ->
+                  not (Hash_set.mem readonly_versions f.func.id)) ));
+    }
+
 (* Fix out-of-function jumps in MangaGamer Rance 6 SP_CREATE_REAL() *)
 let fix_mg_rance6_sp_create_real f =
   let { addr = func_top_addr; _ } = List.hd_exn f.code in

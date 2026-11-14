@@ -927,7 +927,10 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
 
     method print_hll hll_types (hll : Ain.HLL.t) =
       (* A function is a duplicate if an earlier function has the same name and
-         the same parameter types. Otherwise it is an overload. *)
+         the same parameter types. Otherwise it is an overload. In AIN v12, a
+         duplicate is the readonly version of a function. The VM finds the
+         implementation of an HLL function by its index, so the source declares
+         the duplicate. *)
       let printed = Hashtbl.create (module String) in
       Array.iter hll.functions ~f:(fun func ->
           let arg_types = Ain.HLL.arg_types func in
@@ -935,7 +938,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             List.mem
               (Hashtbl.find_multi printed func.name)
               arg_types ~equal:Poly.equal
-          then print_string out "// (duplicated) "
+          then (if Ain.ain.vers < 12 then print_string out "// (duplicated) ")
           else Hashtbl.add_multi printed ~key:func.name ~data:arg_types;
           self#print_hll_function hll_types hll.name func)
 
