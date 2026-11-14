@@ -578,9 +578,16 @@ let ain11_callmethod ctx nr_args =
         when obj == obj'
              && Int32.to_int_exn fid = fid'
              && String.equal prop prop' ->
+          (* ++obj.prop and --obj.prop: the value is read again after the
+             set accessor. *)
           ctx.instructions <- insns;
           ctx.stack <- stack;
-          let op = Instructions.to_assign_op insn in
+          let op =
+            match (insn, rhs) with
+            | ADD, Number 1l -> Instructions.INC
+            | SUB, Number 1l -> DEC
+            | _ -> Instructions.to_assign_op insn
+          in
           push ctx (PropertySet { obj; op; func; rhs })
       | _ -> emit_expression ctx e)
   | { kind = Setter prop; _ }, e :: stack when is_copy_of e (List.hd_exn args)
@@ -602,9 +609,15 @@ let ain11_callmethod ctx nr_args =
       | _ ->
           push ctx
             (PropertySet { obj; op = ASSIGN; func; rhs = List.hd_exn args }))
-  | { kind = Setter _; _ }, _ ->
+  | { kind = Setter _; _ }, _ -> (
       SetterCalls.record ctx.setter_calls func ~leaves_argument:false;
-      emit_expression ctx e
+      (* A set accessor that does not leave its argument takes a reference:
+         obj.prop <- rhs *)
+      match e with
+      | Call (_, [ rhs ]) ->
+          emit_expression ctx
+            (PropertySet { obj; op = PSEUDO_REF_ASSIGN; func; rhs })
+      | _ -> emit_expression ctx e)
   | { return_type = Void; _ }, _ -> emit_expression ctx e
   | _, _ -> push_call_result ctx func.return_type e
 
@@ -642,6 +655,19 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
               Number -1l )
           when Ain.ain.vers >= 12 ->
             (* .LOCALDELETE, ignore *) ()
+        | AssignOp
+            ( ASSIGN,
+              Var (LocalPage, ({ type_ = Struct s; _ } as var)),
+              (New { struc; func = -1; args = [] } as e) )
+          when s = struc
+               &&
+               match ctx.instructions with
+               | { txt = REF; _ } :: _ -> true
+               | _ -> false ->
+            (* The declaration of a struct variable with an initializer
+               creates the object and copies the value of the initializer to
+               it. *)
+            emit_statement ctx (VarDecl (var, Some (ASSIGN, e)))
         | e when is_discardable_by_pop e || is_null_in_this_branch ctx e -> ()
         | e when List.is_empty ctx.stack -> emit_expression ctx e
         | (AssignOp _ | Call _) as e ->

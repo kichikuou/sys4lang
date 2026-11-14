@@ -341,6 +341,9 @@ let remove_vardecl_default_rhs stmt =
           Some (_, (Null | RefTo NullPlace | Number 0l | Float 0.0 | String ""))
         ) ->
         VarDecl (v, None)
+    (* A bool variable without an initializer is initialized with 0. *)
+    | VarDecl (v, Some (_, Boolean false)) when Ain.ain.vers >= 12 ->
+        VarDecl (v, None)
     | s -> s)
 
 let fold_newline_func_to_msg stmt =
@@ -528,6 +531,8 @@ let simplify_boolean_expr stmt =
       | UnaryOp (NOT, BinaryOp (LTE, e1, e2)) -> BinaryOp (GT, e1, e2)
       | UnaryOp (NOT, BinaryOp (EQUALE, e1, e2)) -> BinaryOp (NOTE, e1, e2)
       | UnaryOp (NOT, BinaryOp (NOTE, e1, e2)) -> BinaryOp (EQUALE, e1, e2)
+      | UnaryOp (NOT, BinaryOp (R_EQUALE, e1, e2)) -> BinaryOp (R_NOTE, e1, e2)
+      | UnaryOp (NOT, BinaryOp (R_NOTE, e1, e2)) -> BinaryOp (R_EQUALE, e1, e2)
       | BinaryOp (NOTE, e, Boolean false) -> e
       | expr -> expr)
 
@@ -558,6 +563,12 @@ let simplify_null_coalescing stmt =
     map_expr stmt ~f:(function
       (* expr? ?? NULL | expr ?? NULL => expr *)
       | BinaryOp (PSEUDO_NULL_COALESCE, (Option e1 | e1), Null) -> e1
+      (* The value of a failed cast is NULL: T(e) ?? NULL => T(e) *)
+      | BinaryOp
+          ( PSEUDO_NULL_COALESCE,
+            (Option (InterfaceCast _ as e1) | (InterfaceCast _ as e1)),
+            Number -1l ) ->
+          e1
       (* expr1? ?? expr2 => expr1 ?? expr2 *)
       | BinaryOp (PSEUDO_NULL_COALESCE, Option e1, e2) ->
           BinaryOp (PSEUDO_NULL_COALESCE, e1, e2)
@@ -571,12 +582,88 @@ let simplify_null_coalescing stmt =
           BinaryOp (PSEUDO_NULL_COALESCE, e1, e2)
       | expr -> expr)
 
+(* a?.m = v as a statement is (a?.m = v) ?? v. The null path has the value of
+   the assignment. *)
+let recover_null_conditional_assignment stmt =
+  if Ain.ain.vers < 11 then stmt
+  else
+    (* The value of the null path is converted to the type of the member. *)
+    let rec strip = function Copy e | UnaryOp (ITOF, e) -> strip e | e -> e in
+    map_stmt stmt ~f:(function
+      | Expression
+          (BinaryOp
+             ( PSEUDO_NULL_COALESCE,
+               ((AssignOp (_, _, rhs) | PropertySet { rhs; _ }) as e),
+               v ))
+        when Poly.equal (strip rhs) (strip v) ->
+          Expression e
+      | stmt -> stmt)
+
+(* Rewrites if ((x <- T(e)) !== NULL) to if (interface x = T(e)), and
+   if ((x <- T(e)) === NULL) to T x = T(e); if (x === NULL), when the cast is
+   the first appearance of x. A later declaration of x becomes an
+   assignment. *)
+let recover_condition_declarations stmt =
+  if Ain.ain.vers < 12 then stmt
+  else
+    let cast_condition = function
+      | BinaryOp
+          ( ((R_EQUALE | R_NOTE) as op),
+            AssignOp
+              (PSEUDO_REF_ASSIGN, Var (LocalPage, v), (InterfaceCast _ as cast)),
+            (Null | Number -1l) ) ->
+          Some (Poly.equal op Instructions.R_NOTE, v, cast)
+      | _ -> None
+    in
+    let seen = ref [] and targets = ref [] in
+    let visit v ~is_target =
+      if not (Stdlib.List.memq v !seen) then (
+        seen := v :: !seen;
+        if is_target then targets := v :: !targets)
+    in
+    walk_statement stmt ~f:(function
+      | VarDecl (v, _) -> visit v ~is_target:false
+      | IfElse (e, _, _) ->
+          Option.iter (cast_condition e) ~f:(fun (_, v, _) ->
+              visit v ~is_target:true)
+      | _ -> ());
+    let is_target v = Stdlib.List.memq v !targets in
+    (* The statements that replace [s] in a block, in reversed order. *)
+    let expand (s : statement loc) =
+      match s.txt with
+      | IfElse (e, s1, s2) -> (
+          match cast_condition e with
+          | Some (false, v, cast) when is_target v ->
+              let test = BinaryOp (R_EQUALE, Load (Var (LocalPage, v)), Null) in
+              [
+                { s with txt = IfElse (test, s1, s2) };
+                {
+                  txt = VarDecl (v, Some (ASSIGN, cast));
+                  addr = s.addr;
+                  end_addr = s.addr;
+                };
+              ]
+          | _ -> [ s ])
+      | _ -> [ s ]
+    in
+    map_stmt stmt ~f:(function
+      | Block stmts -> Block (List.concat_map stmts ~f:expand)
+      | IfElse (e, s1, s2) as stmt -> (
+          match cast_condition e with
+          | Some (true, v, cast) when is_target v ->
+              IfElse (CondDecl (v, cast), s1, s2)
+          | _ -> stmt)
+      | VarDecl (v, init) when is_target v ->
+          let rhs = Option.value_map init ~default:Null ~f:snd in
+          Expression (AssignOp (PSEUDO_REF_ASSIGN, Var (LocalPage, v), rhs))
+      | stmt -> stmt)
+
 let apply_all_transforms stmt =
   stmt |> convert_ternary_op_to_null_coalescing |> simplify_null_coalescing
-  |> expand_else_scope |> rename_labels |> recover_loop_initializer
-  |> recognize_foreach |> remove_implicit_array_free
+  |> recover_null_conditional_assignment |> expand_else_scope |> rename_labels
+  |> recover_loop_initializer |> recognize_foreach |> remove_implicit_array_free
   |> remove_array_free_for_dead_arrays |> remove_array_free_for_temporary_arrays
   |> remove_generated_lockpeek |> remove_redundant_return
   |> remove_dummy_variable_assignment |> remove_vardecl_default_rhs
   |> fold_newline_func_to_msg |> remove_optional_arguments
-  |> simplify_boolean_expr
+  |> simplify_boolean_expr |> recover_condition_declarations

@@ -320,7 +320,10 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           | _ -> failwith "cannot happen")
       | ArrayLiteral [] -> (ArrayLiteral [], Array Any)
       | ArrayLiteral (e :: es) ->
-          let e, et = self#analyze_expr Any e in
+          let expected_elem =
+            match expected with Array t | Ref (Array t) -> t | _ -> Any
+          in
+          let e, et = self#analyze_expr expected_elem e in
           let es = List.map ~f:(fun e -> fst (self#analyze_expr et e)) es in
           (ArrayLiteral (e :: es), Array et)
       | Copy expr ->
@@ -362,7 +365,11 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       | PropertySet { obj; op; func; rhs } ->
           let obj, _ = self#analyze_expr Any obj in
           let arg_type =
-            match Ain.Function.arg_types func with
+            match
+              List.filter (Ain.Function.arg_types func) ~f:(function
+                | Void -> false
+                | _ -> true)
+            with
             | [ t ] -> t
             | _ -> failwith "non-unary property setter function"
           in
@@ -373,6 +380,12 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       | InterfaceCast (struc, e) ->
           let e', _ = self#analyze_expr Any e in
           (InterfaceCast (struc, e'), IFace struc)
+      | CondDecl (v, e) ->
+          let e', _ = self#analyze_expr v.type_ e in
+          (CondDecl (v, e'), Bool)
+      | EnumCast (enum, e) ->
+          let e', _ = self#analyze_expr Int e in
+          (EnumCast (enum, e'), Enum enum)
 
     method private analyze_call callable args =
       let analyze_args ?(overloads = fun () -> [])
@@ -382,10 +395,14 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
             let arg', t' = self#analyze_expr t arg in
             on_arg_type i t';
             unify_if_functype t t';
-            match arg' with
-            | UnaryOp ((FTOI | ITOF), _)
+            match (arg', t, t') with
+            | UnaryOp ((FTOI | ITOF), _), _, _
               when cast_selects_overload i arg_types (overloads ()) ->
                 arg'
+            (* An integer is converted to an enum without an instruction. *)
+            | _, Enum enum, (Int | LongInt | Bool)
+              when cast_selects_overload i arg_types (overloads ()) ->
+                EnumCast (enum, arg')
             | _ -> remove_cast t arg')
       in
       match callable with
@@ -487,9 +504,12 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
         match insn with
         | ADD | F_ADD | LI_ADD | S_ADD | SUB | F_SUB | LI_SUB | MUL | F_MUL
         | LI_MUL | DIV | F_DIV | LI_DIV | MOD | LI_MOD | S_MOD _ | LSHIFT
-        | RSHIFT | AND | OR | XOR | PSEUDO_LOGAND | PSEUDO_LOGOR | OBJSWAP _
-        | PSEUDO_NULL_COALESCE ->
-            lt
+        | RSHIFT | AND | OR | XOR -> (
+            (* The value of an arithmetic operation on an enum is int. *)
+            match lt with
+            | Enum _ -> Int
+            | t -> t)
+        | PSEUDO_LOGAND | PSEUDO_LOGOR | OBJSWAP _ | PSEUDO_NULL_COALESCE -> lt
         | S_PLUSA | S_PLUSA2 | PSEUDO_COMMA | DG_PLUSA | DG_MINUSA -> rt
         | EQUALE | S_EQUALE | F_EQUALE | R_EQUALE | NOTE | S_NOTE | F_NOTE
         | R_NOTE | LT | F_LT | S_LT | LTE | F_LTE | S_LTE | GT | F_GT | S_GT
@@ -504,6 +524,11 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
         match (insn, lt) with
         | EQUALE, Ref _ -> Instructions.R_EQUALE
         | NOTE, Ref _ -> R_NOTE
+        (* Objects are compared by identity. *)
+        | EQUALE, IFace _ -> R_EQUALE
+        | NOTE, IFace _ -> R_NOTE
+        | EQUALE, (Struct _ | Array _) when Ain.ain.vers >= 12 -> R_EQUALE
+        | NOTE, (Struct _ | Array _) when Ain.ain.vers >= 12 -> R_NOTE
         | _, _ -> insn
       in
       let expected_arg_type =
@@ -560,11 +585,12 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           (AssignOp (insn, lval', rhs'), lt)
       | Ref _, (Ref _ | Array _ | Struct _ | String), (ASSIGN | R_ASSIGN) ->
           (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
-      | IFace _, Ref Void, R_ASSIGN -> (AssignOp (insn, lval', rhs'), lt)
+      | IFace _, Ref Void, R_ASSIGN ->
+          (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
       | IFace i, IFace i', R_ASSIGN when i = i' ->
-          (AssignOp (insn, lval', rhs'), lt)
+          (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
       | Ref (Struct sno), IFace ino, ASSIGN when sno = ino ->
-          (AssignOp (insn, lval', rhs'), lt)
+          (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
       | Array _, Array _, PSEUDO_ARRAY_ASSIGN ->
           (AssignOp (insn, lval', rhs'), lt)
       | (Array _ | Ref (Array _)), (Array _ | Ref (Array _)), X_SET ->

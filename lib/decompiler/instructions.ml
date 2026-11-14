@@ -326,6 +326,7 @@ let to_assign_op = function
   | LI_MUL -> LI_MULA
   | LI_DIV -> LI_DIVA
   | LI_MOD -> LI_MODA
+  | S_ADD -> S_PLUSA
   | op -> raise (Invalid_argument ("to_assign_op " ^ show_instruction op))
 
 let width = function

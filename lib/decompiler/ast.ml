@@ -86,6 +86,11 @@ and expr =
       rhs : expr;
     }
   | InterfaceCast of int * expr
+  (* E(e): the cast of an integer to the enum E *)
+  | EnumCast of int * expr
+  (* The declaration in the condition of an if-statement:
+     if (interface x = T(e)) *)
+  | CondDecl of Ain.Variable.t * expr
 [@@deriving show { with_path = false }]
 
 type label =
@@ -243,6 +248,8 @@ let subst expr e1 e2 =
       | PropertySet r ->
           PropertySet { r with obj = rec_expr r.obj; rhs = rec_expr r.rhs }
       | InterfaceCast (struc, e) -> InterfaceCast (struc, rec_expr e)
+      | CondDecl (v, e) -> CondDecl (v, rec_expr e)
+      | EnumCast (enum, e) -> EnumCast (enum, rec_expr e)
   and rec_lvalue = function
     | NullPlace -> NullPlace
     | Var _ as lval -> lval
@@ -300,6 +307,8 @@ let map_expr stmt ~f =
     | PropertySet r ->
         PropertySet { r with obj = rec_expr r.obj; rhs = rec_expr r.rhs } |> f
     | InterfaceCast (struc, e) -> InterfaceCast (struc, rec_expr e) |> f
+    | CondDecl (v, e) -> CondDecl (v, rec_expr e) |> f
+    | EnumCast (enum, e) -> EnumCast (enum, rec_expr e) |> f
   and rec_lvalue = function
     | NullPlace -> NullPlace
     | Var _ as lval -> lval
@@ -404,6 +413,8 @@ let walk_expr ?(expr_cb = fun _ -> ()) ?(lvalue_cb = fun _ -> ()) =
         rec_expr r.obj;
         rec_expr r.rhs
     | InterfaceCast (_, e) -> rec_expr e
+    | CondDecl (_, e) -> rec_expr e
+    | EnumCast (_, e) -> rec_expr e
   and rec_lvalue lval =
     lvalue_cb lval;
     match lval with

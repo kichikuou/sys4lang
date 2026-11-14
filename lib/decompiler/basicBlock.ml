@@ -861,12 +861,45 @@ let generate_var_decls (func : Ain.Function.t) bbs =
           VarDecl (var, None)
       | stmt -> stmt
     in
+    (* A struct variable without an initializer is created by "x = new T".
+       With an initializer, the value is copied to the new object. *)
+    let rec replace = function
+      | ({
+           txt =
+             VarDecl
+               (var, Some (ASSIGN, New { struc = _; func = -1; args = [] }));
+           _;
+         } as stmt)
+        :: {
+             txt = Expression (AssignOp (SR_ASSIGN, Var (LocalPage, var'), e));
+             end_addr;
+             _;
+           }
+        :: rest
+        when phys_equal var var' ->
+          mark_use var;
+          { stmt with txt = VarDecl (var, Some (SR_ASSIGN, e)); end_addr }
+          :: replace rest
+      | ({
+           txt =
+             Expression
+               (AssignOp
+                  ( ASSIGN,
+                    Var (LocalPage, ({ type_ = Struct s; _ } as var)),
+                    New { struc; func = -1; args = [] } ));
+           _;
+         } as stmt)
+        :: rest
+        when s = struc && is_uninitialized var ->
+          { stmt with txt = VarDecl (var, None) } :: replace rest
+      | stmt :: rest ->
+          (* [replace_stmt] must see the statements in order. *)
+          let stmt = { stmt with txt = replace_stmt stmt.txt } in
+          stmt :: replace rest
+      | [] -> []
+    in
     List.map bbs ~f:(function { code = terminator, stmts; _ } as bb ->
-        let stmts' =
-          List.rev_map (List.rev stmts) ~f:(fun stmt ->
-              { stmt with txt = replace_stmt stmt.txt })
-        in
-        { bb with code = (terminator, stmts') })
+        { bb with code = (terminator, List.rev (replace (List.rev stmts))) })
 
 (* Ain v0/v1: declare every local at the top of the function body. *)
 let prepend_var_decls (func : Ain.Function.t) (body : Ast.statement loc) =

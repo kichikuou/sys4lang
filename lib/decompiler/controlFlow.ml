@@ -654,7 +654,8 @@ let rec reduce_forward_branch cfg node0 branch_target =
   match (bb0.code, CFG.value jump_node) with
   | ( (({ txt = Branch (join_addr, expr); _ } as term), stmts0),
       Some { code = { txt = Jump label1; _ }, []; addr = jump_addr; _ } )
-    when bb0.end_addr = jump_addr && label1 > join_addr && Ain.ain.vers >= 12 ->
+    when bb0.end_addr = jump_addr && label1 >= join_addr && Ain.ain.vers >= 12
+    ->
       (* Ain v12+ if-statement pattern: Rewrite
             bb0:
               ...
@@ -665,7 +666,8 @@ let rec reduce_forward_branch cfg node0 branch_target =
             bb0:
               ...
               IFNZ label1
-      *)
+         The two addresses are the same if the body of the if-statement is
+         empty. *)
       CFG.remove cfg jump_node;
       CFG.set node0
         {

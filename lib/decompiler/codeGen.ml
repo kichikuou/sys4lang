@@ -107,6 +107,26 @@ let strip_class_name s =
 let member_name (v : Ain.Variable.t) =
   Option.value (ClassDecl.event_name v) ~default:v.name
 
+(* The name of a variable in the source. The source cannot have the names
+   "<0>", "<1>", ... of the parameters of some lambdas in the AIN, so they are
+   printed as "_0", "_1", .... *)
+let variable_name (v : Ain.Variable.t) =
+  match String.chop_prefix v.name ~prefix:"<" with
+  | Some rest -> (
+      match String.chop_suffix rest ~suffix:">" with
+      | Some n
+        when (not (String.is_empty n)) && String.for_all n ~f:Char.is_digit ->
+          "_" ^ n
+      | _ -> v.name)
+  | None -> v.name
+
+(* The name of a method of an enum, "E@name", that takes the value as the
+   first argument. *)
+let enum_method_name (f : Ain.Function.t) =
+  match String.lsplit2 f.name ~on:'@' with
+  | Some (enum, name) when Hashtbl.mem Ain.ain.enum_by_name enum -> Some name
+  | _ -> None
+
 let accessor_keyword : ClassDecl.accessor_kind -> string = function
   | Get -> "get"
   | Set -> "set"
@@ -283,7 +303,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       match lval with
       | NullPlace -> print_string out "NULL"
       | Var (StructPage, var) -> bprintf out "this.%s" (self#member_name var)
-      | Var (_, var) -> print_string out var.name
+      | Var (_, var) -> print_string out (variable_name var)
       | Elem (array, index) ->
           bprintf out "%a[%a]"
             (self#pr_expr (prec_value PREC_DOT))
@@ -424,6 +444,13 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           bprintf out "%a.%s(%a)"
             (self#pr_expr (prec_value PREC_DOT))
             obj f.name self#pr_arg_list args
+      | Call (Function f, obj :: args) when Option.is_some (enum_method_name f)
+        ->
+          bprintf out "%a.%s(%a)"
+            (self#pr_expr (prec_value PREC_DOT))
+            obj
+            (Option.value_exn (enum_method_name f))
+            self#pr_arg_list args
       | Call (f, args) ->
           bprintf out "%a(%a)" self#pr_callable f self#pr_arg_list args
       | C_Ref (str, i) ->
@@ -432,12 +459,26 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             str (self#pr_expr 0) i
       | C_Assign (str, i, ch) ->
           self#pr_binary_op parent_op prec (operator ASSIGN) (C_Ref (str, i)) ch
+      | PropertySet { obj; op = (INC | DEC) as op; func; _ } ->
+          let op =
+            incdec_op (if Poly.equal op INC then Increment else Decrement)
+          in
+          open_paren prec op.prec out;
+          bprintf out "%s%a" op.sym
+            (self#pr_expr (prec_value PREC_DOT))
+            (BoundMethod (obj, func));
+          close_paren prec op.prec out
       | PropertySet { obj; op; func; rhs } ->
           self#pr_binary_op parent_op prec (operator op)
             (BoundMethod (obj, func))
             rhs
       | InterfaceCast (sno, expr) ->
           bprintf out "%s(%a)" Ain.ain.strt.(sno).name (self#pr_expr 0) expr
+      | EnumCast (enum, expr) ->
+          bprintf out "%s(%a)" Ain.ain.enum.(enum) (self#pr_expr 0) expr
+      | CondDecl (v, expr) ->
+          bprintf out "interface %s = %a" (variable_name v) (self#pr_expr 0)
+            expr
       | e ->
           eprintf "%s\n" (show_expr e);
           failwith "pr_expr: not implemented"
@@ -547,7 +588,12 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       bprintf out "%a" self#pr_type arg.type_
 
     method private pr_vardecl out (arg : Ain.Variable.t) =
-      bprintf out "%a %s" self#pr_type arg.type_ arg.name
+      match arg.type_ with
+      | IFace s when List.is_empty Ain.ain.strt.(s).implementers ->
+          (* A variable that refers to an object of a class through an
+             interface. *)
+          bprintf out "interface %s" (variable_name arg)
+      | t -> bprintf out "%a %s" self#pr_type t (variable_name arg)
 
     method private pr_param out (arg : Ain.Variable.t) =
       self#pr_vardecl out arg;
