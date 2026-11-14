@@ -583,10 +583,25 @@ let ain11_callmethod ctx nr_args =
           let op = Instructions.to_assign_op insn in
           push ctx (PropertySet { obj; op; func; rhs })
       | _ -> emit_expression ctx e)
-  | { kind = Setter _; _ }, e :: stack when is_copy_of e (List.hd_exn args) ->
+  | { kind = Setter prop; _ }, e :: stack when is_copy_of e (List.hd_exn args)
+    -> (
       SetterCalls.record ctx.setter_calls func ~leaves_argument:true;
       ctx.stack <- stack;
-      push ctx (PropertySet { obj; op = ASSIGN; func; rhs = List.hd_exn args })
+      let rec strip_copy = function Copy e -> strip_copy e | e -> e in
+      match strip_copy (List.hd_exn args) with
+      | BinaryOp
+          (insn, Call (Method (obj', { kind = Getter prop'; _ }), []), rhs)
+        when obj == obj' && String.equal prop prop' -> (
+          (* The object is evaluated once: obj.prop op= rhs *)
+          match Instructions.to_assign_op insn with
+          | op -> push ctx (PropertySet { obj; op; func; rhs })
+          | exception Invalid_argument _ ->
+              push ctx
+                (PropertySet { obj; op = ASSIGN; func; rhs = List.hd_exn args })
+          )
+      | _ ->
+          push ctx
+            (PropertySet { obj; op = ASSIGN; func; rhs = List.hd_exn args }))
   | { kind = Setter _; _ }, _ ->
       SetterCalls.record ctx.setter_calls func ~leaves_argument:false;
       emit_expression ctx e
@@ -684,7 +699,10 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
     (* --- Variables --- *)
     | PUSHGLOBALPAGE -> push ctx (Page GlobalPage)
     | PUSHLOCALPAGE -> push ctx (Page LocalPage)
-    | PUSHSTRUCTPAGE -> push ctx (Page StructPage)
+    | PUSHSTRUCTPAGE ->
+        (* A new value, so that phys_equal tells whether two values on the
+           stack are copies of one value. *)
+        push ctx (Page (Sys.opaque_identity StructPage))
     | X_GETENV -> (
         match pop ctx with
         | Page (ParentPage level) -> push ctx (Page (ParentPage (level + 1)))
