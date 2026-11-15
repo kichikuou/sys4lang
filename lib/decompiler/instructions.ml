@@ -772,7 +772,13 @@ let decode code_bytes =
   done;
   List.rev !is
 
+(* True if the code is if-then-optimized: the then clause of an if statement
+   without else has no jump to the join point. AIN v11 and later are always
+   if-then-optimized. Earlier versions are judged by the ratio of the jumps to
+   the next instruction. *)
 let detect_ifthen_optimization code =
+  Ain.ain.vers >= 11
+  ||
   let trivial_jumps = ref 0 and total_jumps = ref 0 in
   List.iter code ~f:(function
     | { addr; txt = JUMP target as op; _ } ->

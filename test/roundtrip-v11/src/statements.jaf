@@ -34,6 +34,7 @@ string Choose(int n, string s)
 		break;
 	default:
 		s = "many";
+		break;
 	}
 	switch (s) {
 	case "one":
@@ -41,6 +42,7 @@ string Choose(int n, string s)
 		break;
 	case "two":
 		n = 2;
+		break;
 	}
 	return s;
 }
