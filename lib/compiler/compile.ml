@@ -124,11 +124,12 @@ let type_check_pass ctx program =
    reads expressions of other files, so it runs after the type analysis of
    all files. *)
 let allocation_pass ctx program =
+  let allocate_variables = VariableAlloc.allocator ctx in
   List.iter program ~f:(function
     | Jaf (_, jaf) ->
         ConstEval.evaluate_constant_expressions ctx jaf;
         GlobalInit.write_initvals ctx jaf;
-        VariableAlloc.allocate_variables ctx jaf
+        allocate_variables jaf
     | Hll _ -> ())
 
 (* pass 5: Code generation *)

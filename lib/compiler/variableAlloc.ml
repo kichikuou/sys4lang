@@ -52,14 +52,15 @@ type label_data = {
   mutable gotos : (statement * var_set) list;
 }
 
-let dummy_var_seqno = ref 0
-
 class variable_alloc_visitor ctx =
   object (self)
     inherit ivisitor as super
     val func_vars : variable list Stack.t = Stack.create ()
     val scopes = Stack.create ()
     val mutable labels = Hashtbl.create (module String)
+
+    (* The number in the name of the next temporary variable. *)
+    val mutable dummy_seqno = 0
 
     method start_scope =
       Stack.push scopes
@@ -171,7 +172,7 @@ class variable_alloc_visitor ctx =
       (* create dummy ref variable to store object for extent of statement *)
       let v =
         {
-          name = Printf.sprintf "<dummy : %s : %d>" name !dummy_var_seqno;
+          name = Printf.sprintf "<dummy : %s : %d>" name dummy_seqno;
           location = dummy_location;
           array_dim = [];
           is_const = false;
@@ -186,7 +187,7 @@ class variable_alloc_visitor ctx =
       in
       self#add_var v;
       self#env#push_var v;
-      dummy_var_seqno := !dummy_var_seqno + 1;
+      dummy_seqno <- dummy_seqno + 1;
       v
 
     method! visit_expression expr =
@@ -294,5 +295,11 @@ class variable_alloc_visitor ctx =
         labels <- parent_labels)
   end
 
-let allocate_variables ctx decls =
-  (new variable_alloc_visitor ctx)#visit_toplevel decls
+(* Returns the function that allocates the variables of a list of
+   declarations. The declarations of a program are given to the same
+   function, which numbers the temporary variables in the whole program. *)
+let allocator ctx =
+  let visitor = new variable_alloc_visitor ctx in
+  visitor#visit_toplevel
+
+let allocate_variables ctx decls = allocator ctx decls
