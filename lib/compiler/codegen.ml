@@ -221,7 +221,7 @@ class jaf_compiler ctx debug_info =
       | Struct _ -> self#write_instruction0 SR_POP
       | IMainSystem | HLLParam | Array _ | VarRef _ | HLLFunc | NullType
       | Untyped | Unresolved _ | UnresolvedGeneric _ | MemberPtr _ | TypeUnion _
-        ->
+      | IFace _ | EnumType _ | Option _ ->
           compiler_bug
             ("compile_pop: unsupported value type " ^ jaf_type_to_string t)
             (Some parent)

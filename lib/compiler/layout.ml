@@ -83,7 +83,7 @@ let jaf_to_ain_variables j_p =
         let var =
           Ain.Variable.make ~index x.name (jaf_to_ain_type x.type_spec.ty)
         in
-        if is_ref_scalar x.type_spec.ty then
+        if variable_slots x = 2 then
           let void = Ain.Variable.make ~index:(index + 1) "<void>" Void in
           convert_params xs (void :: var :: result) (index + 2)
         else convert_params xs (var :: result) (index + 1)
@@ -218,7 +218,7 @@ class index_visitor ctx (allocator : allocator) (base : table_sizes) =
     method private visit_members (s : structdecl) =
       List.fold (member_variables s) ~init:0 ~f:(fun index v ->
           v.index <- Some index;
-          index + if is_ref_scalar v.type_spec.ty then 2 else 1)
+          index + variable_slots v)
       |> ignore
 
     method! visit_declaration decl =

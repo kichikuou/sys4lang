@@ -79,7 +79,11 @@ type jaf_type =
   | Float
   | String
   | Struct of string * int
-  (*| Enum*)
+  (* An interface value refers to an object. "ref I" is the same type. *)
+  | IFace of string * int
+  | EnumType of string * int
+  (* A value that can be absent: the result of an enum's Parse function. *)
+  | Option of jaf_type
   | Ref of jaf_type
   | Array of jaf_type
   | VarRef of jaf_type
@@ -104,13 +108,13 @@ let ft_compatible (args, ret) (args', ret') =
   && List.for_all2_exn args args' ~f:jaf_type_equal
 
 let is_scalar = function
-  | Int | Bool | Float | LongInt | FuncType _ -> true
+  | Int | Bool | Float | LongInt | FuncType _ | EnumType _ -> true
   | _ -> false
 
 let is_ref = function Ref _ -> true | _ -> false
 
 let is_ref_scalar = function
-  | Ref (Int | Bool | Float | LongInt | FuncType _) -> true
+  | Ref (Int | Bool | Float | LongInt | FuncType _ | EnumType _) -> true
   | _ -> false
 
 let rec array_base_and_rank = function
@@ -271,7 +275,8 @@ and fundecl = {
   mutable body : statement list option;
   is_label : bool;
   is_lambda : bool;
-  is_static : bool;
+  (* True for a static method, and for a lambda in a static method. *)
+  mutable is_static : bool;
   (* The type parameters of a function template or a method template. *)
   type_params : string list;
   (* The type parameters of the class, in a method definition outside of a
@@ -337,6 +342,16 @@ let is_constructor (f : fundecl) =
   | Some s -> String.equal f.name (snd (Util.parse_qualified_name s))
   | _ -> false
 
+(* A variable of these types takes two slots: a page and an index, or an
+   object and a vtable offset. *)
+let is_two_slot_type = function
+  | IFace _ | VarRef _ -> true
+  | t -> is_ref_scalar t
+
+(* The number of slots of a variable in a page. *)
+let variable_slots (v : variable) =
+  if v.is_interface_decl || is_two_slot_type v.type_spec.ty then 2 else 1
+
 (* The AIN name of the method [name] of the class [class_name]. *)
 let method_mangled_name class_name name =
   let _, s = Util.parse_qualified_name class_name in
@@ -344,8 +359,12 @@ let method_mangled_name class_name name =
   else if String.equal name ("~" ^ s) then class_name ^ "@1"
   else class_name ^ "@" ^ name
 
+let static_method_mangled_name class_name name = class_name ^ "::" ^ name
+
 let mangled_name fdecl =
   match fdecl.class_name with
+  | Some s when fdecl.is_static && not fdecl.is_lambda ->
+      static_method_mangled_name s fdecl.name
   | Some s -> method_mangled_name s fdecl.name
   | None -> fdecl.name
 
@@ -431,17 +450,8 @@ let ast_node_pos = function
 type member =
   | MemberVariable of variable
   | MemberMethod
+  | MemberStaticMethod
   | MemberProperty of property
-
-type jaf_struct = {
-  name : string;
-  loc : location;
-  index : int;
-  members : (string, member) Hashtbl.t;
-}
-
-let new_jaf_struct name loc index =
-  { name; loc; index; members = Hashtbl.create (module String) }
 
 let new_library hll_name index (functions : fundecl list) =
   let table = Hashtbl.create (module String) in
@@ -459,6 +469,41 @@ let find_hll_function lib name = List.hd (Hashtbl.find_multi lib.functions name)
 type function_entry = {
   mutable decl : fundecl option;
   mutable def : fundecl option;
+}
+
+(* A class or an interface. [interfaces] are the interfaces that a class
+   implements, with the offset of each in [vtable]. The vtable of a class has
+   the implementations of the methods of its interfaces; the vtable of an
+   interface has its methods, in the order of declaration. *)
+type jaf_struct = {
+  name : string;
+  loc : location;
+  index : int;
+  is_interface : bool;
+  members : (string, member) Hashtbl.t;
+  mutable interfaces : (jaf_struct * int) list;
+  mutable vtable : function_entry list;
+}
+
+let new_jaf_struct ?(is_interface = false) name loc index =
+  {
+    name;
+    loc;
+    index;
+    is_interface;
+    members = Hashtbl.create (module String);
+    interfaces = [];
+    vtable = [];
+  }
+
+(* [values] are in the order of declaration. [functions] are the functions
+   that the compiler generates for the enum. *)
+type jaf_enum = {
+  name : string;
+  loc : location;
+  index : int;
+  values : (string * int) list;
+  functions : fundecl list;
 }
 
 (* Gives a number to each name, in the order of first use. A name keeps its
@@ -485,6 +530,8 @@ type context = {
   struct_numbers : numbering;
   functype_numbers : numbering;
   delegate_numbers : numbering;
+  enum_numbers : numbering;
+  enums : (string, jaf_enum) Hashtbl.t;
   (* Maps a mangled name to its overloads. *)
   functions : (string, function_entry list) Hashtbl.t;
   functypes : (string, fundecl) Hashtbl.t;
@@ -553,9 +600,16 @@ class environment current_function =
 
     method current_function = current_function
 
+    (* The class of "this". A static method has none. *)
     method current_class =
       match current_function with
-      | Some { class_name = Some name; class_index = Some index; _ } ->
+      | Some
+          {
+            class_name = Some name;
+            class_index = Some index;
+            is_static = false;
+            _;
+          } ->
           Some (Struct (name, index))
       | _ -> None
 
@@ -804,7 +858,13 @@ let rec jaf_type_to_string = function
   | Bool -> "bool"
   | Float -> "float"
   | String -> "string"
-  | Struct (s, _) | FuncType (Some (s, _)) | Delegate (Some (s, _)) -> s
+  | Struct (s, _)
+  | IFace (s, _)
+  | EnumType (s, _)
+  | FuncType (Some (s, _))
+  | Delegate (Some (s, _)) ->
+      s
+  | Option t -> "option<" ^ jaf_type_to_string t ^ ">"
   | FuncType None -> "unknown_functype"
   | Delegate None -> "unknown_delegate"
   | Ref t -> "ref " ^ jaf_type_to_string t
@@ -1067,6 +1127,10 @@ let rec jaf_to_ain_type = function
   | Float -> Ain.Type.Float
   | String -> Ain.Type.String
   | Struct (_, i) -> Ain.Type.Struct i
+  | IFace (_, i) -> Ain.Type.IFace i
+  | EnumType (_, i) -> Ain.Type.Enum i
+  | Option (EnumType (_, i)) -> Ain.Type.Option (Ain.Type.Enum2 i)
+  | Option t -> Ain.Type.Option (jaf_to_ain_type t)
   | Array t -> Ain.Type.Array (jaf_to_ain_type t)
   | Ref t -> Ain.Type.Ref (jaf_to_ain_type t)
   | VarRef t -> Ain.Type.VarRef (jaf_to_ain_type t)
@@ -1096,6 +1160,8 @@ let create_context ?(constants : variable list = [])
     struct_numbers = new_numbering ();
     functype_numbers = new_numbering ();
     delegate_numbers = new_numbering ();
+    enum_numbers = new_numbering ();
+    enums = Hashtbl.create (module String);
     functions = Hashtbl.create (module String);
     functypes = Hashtbl.create (module String);
     delegates = Hashtbl.create (module String);

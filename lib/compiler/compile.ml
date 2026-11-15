@@ -60,6 +60,7 @@ let layout_pass ctx program =
   let jafs =
     List.concat_map program ~f:(function Jaf (_, jaf) -> jaf | Hll _ -> [])
   in
+  Declarations.define_classes ctx jafs;
   Layout.layout ctx jafs;
   List.iter libraries ~f:(fun (lib, hll) -> Layout.add_library ctx lib hll);
   let initializers =

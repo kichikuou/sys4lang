@@ -23,20 +23,32 @@ open CompileError
 
 (* The type as it is written in the source. The declarations of a function are
    compared in this form, because registration can precede or follow the
-   resolution of the other declaration. *)
-let rec source_type = function
-  | Struct (name, _) | FuncType (Some (name, _)) | Delegate (Some (name, _)) ->
+   resolution of the other declaration. "ref I" and "I" are the same type if I
+   is an interface. *)
+let rec source_type ctx = function
+  | Struct (name, _)
+  | IFace (name, _)
+  | EnumType (name, _)
+  | FuncType (Some (name, _))
+  | Delegate (Some (name, _)) ->
       Unresolved name
   | IMainSystem -> Unresolved "IMainSystem"
-  | Ref t -> Ref (source_type t)
-  | Array t -> Array (source_type t)
-  | VarRef t -> VarRef (source_type t)
+  | Ref t -> (
+      match source_type ctx t with
+      | Unresolved name as t
+        when Option.exists (Hashtbl.find ctx.structs name) ~f:(fun s ->
+                 s.is_interface) ->
+          t
+      | t -> Ref t)
+  | Array t -> Array (source_type ctx t)
+  | VarRef t -> VarRef (source_type ctx t)
+  | Option t -> Option (source_type ctx t)
   | t -> t
 
-let same_signature (a : fundecl) (b : fundecl) =
+let same_signature ctx (a : fundecl) (b : fundecl) =
   let source_ft f =
     let params, return = ft_of_fundecl f in
-    (List.map params ~f:source_type, source_type return)
+    (List.map params ~f:(source_type ctx), source_type ctx return)
   in
   ft_compatible (source_ft a) (source_ft b)
 
@@ -53,7 +65,7 @@ let register_function ?(can_overload = true) ctx (f : fundecl) =
   let node = ASTDeclaration (Function f) in
   let entries = Hashtbl.find_multi ctx.functions name in
   let entry =
-    List.find entries ~f:(fun e -> same_signature f (entry_fundecl e))
+    List.find entries ~f:(fun e -> same_signature ctx f (entry_fundecl e))
   in
   match (entry, f.body) with
   | None, _ ->
@@ -93,12 +105,14 @@ let check_type_name ctx name node =
     Hashtbl.mem ctx.structs name
     || Hashtbl.mem ctx.functypes name
     || Hashtbl.mem ctx.delegates name
+    || Hashtbl.mem ctx.enums name
   then compile_error (name ^ " is already declared") node
 
 let member_kind_name = function
   | MemberVariable { is_const = true; _ } -> "a constant"
   | MemberVariable _ -> "a member variable"
   | MemberMethod -> "a method"
+  | MemberStaticMethod -> "a static method"
   | MemberProperty { is_event = true; _ } -> "an event"
   | MemberProperty _ -> "a property"
 
@@ -107,7 +121,9 @@ let member_kind_name = function
 let add_member (s : jaf_struct) name member node =
   match (Hashtbl.find s.members name, member) with
   | None, _ -> Hashtbl.set s.members ~key:name ~data:member
-  | Some MemberMethod, MemberMethod -> ()
+  | Some MemberMethod, MemberMethod
+  | Some MemberStaticMethod, MemberStaticMethod ->
+      ()
   | Some (MemberVariable _), MemberVariable _ ->
       compile_error "duplicate member variable declaration" node
   | Some m, _ ->
@@ -122,7 +138,7 @@ let is_hook (a : accessor) =
 
 (* The rules of a property or event declaration that the syntax does not
    enforce. *)
-let check_property ctx (p : property) =
+let check_property ctx ~in_interface (p : property) =
   if ctx.version < 1100 then
     compile_error "properties and events require AIN version 11 or later"
       (ASTStructDecl (Property p));
@@ -133,12 +149,20 @@ let check_property ctx (p : property) =
       (match (a.kind, p.is_event) with
       | (Get | Set), false | (Add | Remove), true -> ()
       | (Preset | Postset), false | Post, true ->
-          compile_error "hooks not yet supported" node
+          if ctx.version < 1200 then
+            compile_error "hooks require AIN version 12 or later" node;
+          if in_interface then compile_error ("invalid accessor: " ^ name) node;
+          if a.is_auto then compile_error ("missing body of " ^ name) node
       | _ -> compile_error ("invalid accessor: " ^ name) node);
+      if in_interface && not a.is_auto then
+        compile_error "accessor body in an interface" node;
       match Hash_set.strict_add kinds a.kind with
       | Ok () -> ()
       | Error _ -> compile_error ("duplicate accessor: " ^ name) node);
-  match List.filter p.accessors ~f:(fun a -> not (is_hook a)) with
+  let accessors, hooks =
+    List.partition_tf p.accessors ~f:(fun a -> not (is_hook a))
+  in
+  match accessors with
   | [] -> ()
   | first :: rest ->
       List.iter rest ~f:(fun a ->
@@ -146,9 +170,23 @@ let check_property ctx (p : property) =
             compile_error
               "accessors with a body and accessors without a body in one \
                declaration"
+              (ASTDeclaration (Function a.func)));
+      (* Only auto-implemented accessors call the hooks. *)
+      if not first.is_auto then
+        List.iter hooks ~f:(fun a ->
+            compile_error "hook of a property with accessor bodies"
               (ASTDeclaration (Function a.func)))
 
+(* A template is a declaration with type parameters. *)
+let is_template_function (f : fundecl) =
+  not (List.is_empty f.type_params && List.is_empty f.class_type_params)
+
+let templates_not_supported node =
+  compile_error "templates not yet supported" node
+
 let register_struct ctx (s : structdecl) =
+  if not (List.is_empty s.type_params) then
+    templates_not_supported (ASTDeclaration (StructDef s));
   check_type_name ctx s.name (ASTDeclaration (StructDef s));
   let unqualified_name = snd (Util.parse_qualified_name s.name) in
   let index = number_of_name ctx.struct_numbers s.name in
@@ -179,15 +217,136 @@ let register_struct ctx (s : structdecl) =
             compile_error "destructor name doesn't match struct name"
               (ASTDeclaration (Function f));
           register_method f
+      | Method f when not (List.is_empty f.type_params) ->
+          templates_not_supported (ASTStructDecl decl)
+      | Method f when f.is_static ->
+          add_member jaf_s f.name MemberStaticMethod (ASTStructDecl decl);
+          register_method f
       | Method f ->
           add_member jaf_s f.name MemberMethod (ASTStructDecl decl);
           register_method f
       | MemberDecl ds -> List.iter ds.vars ~f:register_variable
       | Property p ->
-          check_property ctx p;
+          check_property ctx ~in_interface:false p;
           p.is_private <- !in_private;
           add_member jaf_s p.name (MemberProperty p) (ASTStructDecl decl);
           List.iter p.accessors ~f:(fun a -> register_method a.func))
+
+(* The methods of an interface have no definition. The accessors of its
+   properties and events are methods. *)
+let register_interface ctx (i : interfacedecl) =
+  let node = ASTDeclaration (InterfaceDef i) in
+  check_type_name ctx i.name node;
+  let index = number_of_name ctx.struct_numbers i.name in
+  let jaf_i = new_jaf_struct ~is_interface:true i.name i.loc index in
+  Hashtbl.add_exn ctx.structs ~key:i.name ~data:jaf_i;
+  let methods = Queue.create () in
+  let register_method (f : fundecl) =
+    f.class_name <- Some i.name;
+    f.class_index <- Some index;
+    register_function ctx f;
+    Option.iter (function_entry_of ctx f) ~f:(fun e ->
+        if not (Queue.mem methods e ~equal:phys_equal) then
+          Queue.enqueue methods e)
+  in
+  List.iter i.decls ~f:(fun decl ->
+      match decl with
+      | Method f when not (List.is_empty f.type_params) ->
+          templates_not_supported (ASTStructDecl decl)
+      | Method f ->
+          add_member jaf_i f.name MemberMethod (ASTStructDecl decl);
+          register_method f
+      | Property p ->
+          check_property ctx ~in_interface:true p;
+          add_member jaf_i p.name (MemberProperty p) (ASTStructDecl decl);
+          List.iter p.accessors ~f:(fun a -> register_method a.func)
+      | AccessSpecifier _ | MemberDecl _ | Constructor _ | Destructor _ ->
+          compiler_bug "unexpected declaration in an interface"
+            (Some (ASTStructDecl decl)));
+  jaf_i.vtable <- Queue.to_list methods
+
+(* The value of an enumerator is an integer constant with an optional sign.
+   An enumerator without a value follows the previous one. *)
+let enum_values (e : enumdecl) =
+  let rec eval (e : expression) =
+    match e.node with
+    | ConstInt i -> i
+    | Unary (UMinus, e) -> -eval e
+    | Unary (UPlus, e) -> eval e
+    | _ ->
+        compile_error "enum value must be an integer constant" (ASTExpression e)
+  in
+  let names = Hash_set.create (module String) in
+  List.folding_map e.values ~init:(-1) ~f:(fun prev (name, value) ->
+      (match Hash_set.strict_add names name with
+      | Ok () -> ()
+      | Error _ ->
+          compile_error
+            ("duplicate enum value: " ^ name)
+            (ASTDeclaration (Enum e)));
+      let n = match value with Some e -> eval e | None -> prev + 1 in
+      (n, (name, n)))
+
+(* The functions that the compiler generates for the enum type [t]. *)
+let enum_functions name loc t =
+  let type_spec ty = { ty; location = loc } in
+  let make fname return params =
+    {
+      name = fname;
+      loc;
+      return = type_spec return;
+      params =
+        List.map params ~f:(fun (name, ty) ->
+            {
+              name;
+              location = loc;
+              array_dim = [];
+              is_const = false;
+              is_private = false;
+              kind = Parameter;
+              type_spec = type_spec ty;
+              initval = None;
+              index = None;
+              name2 = None;
+              is_interface_decl = false;
+            });
+      body = None;
+      is_label = false;
+      is_lambda = false;
+      is_static = false;
+      type_params = [];
+      class_type_params = [];
+      is_private = false;
+      index = None;
+      class_name = None;
+      class_index = None;
+    }
+  in
+  [
+    make (name ^ "@String") String [ ("value", t) ];
+    make (name ^ "::Parse") (Option t) [ ("value", String) ];
+    make (name ^ "::Parse") (Option t) [ ("value", Int) ];
+    make (name ^ "::GetList") (Array t) [];
+    make (name ^ "::IsExist") Bool [ ("value", Int) ];
+    make (name ^ "::Numof") Int [];
+  ]
+
+let register_enum ctx (e : enumdecl) =
+  let node = ASTDeclaration (Enum e) in
+  let name =
+    match e.name with
+    | Some name -> name
+    | None -> compile_error "anonymous enum types not supported" node
+  in
+  if ctx.version < 1200 then
+    compile_error "enum types require AIN version 12 or later" node;
+  check_type_name ctx name node;
+  let values = enum_values e in
+  let index = number_of_name ctx.enum_numbers name in
+  let functions = enum_functions name e.loc (EnumType (name, index)) in
+  Hashtbl.add_exn ctx.enums ~key:name
+    ~data:{ name; loc = e.loc; index; values; functions };
+  List.iter functions ~f:(register_function ctx)
 
 let register_declaration ctx decl =
   match decl with
@@ -203,6 +362,8 @@ let register_declaration ctx decl =
       Option.iter (Hashtbl.find ctx.structs class_name) ~f:(fun s ->
           add_member s f.name MemberMethod (ASTDeclaration decl));
       register_function ctx f
+  | (Function f | DelegateDef f) when is_template_function f ->
+      templates_not_supported (ASTDeclaration decl)
   | Function f -> (
       (* A definition of a method outside of its class defines a method that
          the class declares. *)
@@ -218,6 +379,9 @@ let register_declaration ctx decl =
           f.name <- name;
           f.class_name <- Some s.name;
           f.class_index <- Some s.index;
+          (match Hashtbl.find s.members name with
+          | Some MemberStaticMethod -> f.is_static <- true
+          | _ -> ());
           if not (Hashtbl.mem ctx.functions (mangled_name f)) then
             compile_error
               (f.name ^ " is not declared in class " ^ s.name)
@@ -232,9 +396,8 @@ let register_declaration ctx decl =
       Hashtbl.add_exn ctx.delegates ~key:f.name ~data:f;
       f.index <- Some (number_of_name ctx.delegate_numbers f.name)
   | StructDef s -> register_struct ctx s
-  | InterfaceDef _ ->
-      compile_error "interfaces not yet supported" (ASTDeclaration decl)
-  | Enum _ -> compile_error "enum types not yet supported" (ASTDeclaration decl)
+  | InterfaceDef i -> register_interface ctx i
+  | Enum e -> register_enum ctx e
 
 let register ctx decls = List.iter decls ~f:(register_declaration ctx)
 
@@ -268,17 +431,22 @@ let unregister_declaration ctx decl =
   | Function f -> unregister_function ctx f
   | FuncTypeDef f -> remove_if_same ctx.functypes f.name f
   | DelegateDef f -> remove_if_same ctx.delegates f.name f
-  | StructDef s ->
-      (match Hashtbl.find ctx.structs s.name with
-      | Some jaf_s when phys_equal jaf_s.loc s.loc ->
-          Hashtbl.remove ctx.structs s.name
+  | StructDef { name; loc; decls; _ } | InterfaceDef { name; loc; decls } ->
+      (match Hashtbl.find ctx.structs name with
+      | Some jaf_s when phys_equal jaf_s.loc loc ->
+          Hashtbl.remove ctx.structs name
       | _ -> ());
-      List.iter s.decls ~f:(function
+      List.iter decls ~f:(function
         | Constructor f | Destructor f | Method f -> unregister_function ctx f
         | Property p ->
             List.iter p.accessors ~f:(fun a -> unregister_function ctx a.func)
         | AccessSpecifier _ | MemberDecl _ -> ())
-  | InterfaceDef _ | Enum _ -> ()
+  | Enum e -> (
+      match Option.bind e.name ~f:(Hashtbl.find ctx.enums) with
+      | Some jaf_e when phys_equal jaf_e.loc e.loc ->
+          Hashtbl.remove ctx.enums jaf_e.name;
+          List.iter jaf_e.functions ~f:(unregister_function ctx)
+      | _ -> ())
 
 let unregister ctx decls = List.iter decls ~f:(unregister_declaration ctx)
 
@@ -307,6 +475,7 @@ class type_resolve_visitor ctx =
 
     method resolve_type name node =
       match Hashtbl.find ctx.structs name with
+      | Some s when s.is_interface -> IFace (name, s.index)
       | Some s -> Struct (name, s.index)
       | None -> (
           match Hashtbl.find ctx.functypes name with
@@ -315,15 +484,19 @@ class type_resolve_visitor ctx =
               match Hashtbl.find ctx.delegates name with
               | Some dg -> Delegate (Some (name, Option.value_exn dg.index))
               | None -> (
-                  match name with
-                  | "IMainSystem" -> IMainSystem
-                  | _ -> compile_error ("Undefined type: " ^ name) node)))
+                  match Hashtbl.find ctx.enums name with
+                  | Some e -> EnumType (name, e.index)
+                  | None -> (
+                      match name with
+                      | "IMainSystem" -> IMainSystem
+                      | _ -> compile_error ("Undefined type: " ^ name) node))))
 
     method! visit_type_specifier ts =
       let rec resolve t =
         match t with
         | Unresolved t -> self#resolve_type t (ASTType ts)
-        | Ref t -> Ref (resolve t)
+        | UnresolvedGeneric _ -> templates_not_supported (ASTType ts)
+        | Ref t -> ( match resolve t with IFace _ as t -> t | t -> Ref t)
         | Array t -> Array (resolve t)
         | VarRef t -> VarRef (resolve t)
         | _ -> t
@@ -336,7 +509,8 @@ class type_resolve_visitor ctx =
          match self#env#current_function with
          | Some parent ->
              decl.class_name <- parent.class_name;
-             decl.class_index <- parent.class_index
+             decl.class_index <- parent.class_index;
+             decl.is_static <- parent.is_static
          | None -> ());
       super#visit_fundecl decl
 
@@ -355,13 +529,6 @@ class type_resolve_visitor ctx =
           | Set ->
               List.iter a.func.params ~f:(fun v -> by_reference v.type_spec)
           | Add | Remove | Preset | Postset | Post -> ())
-
-    method! visit_declaration decl =
-      (match decl with
-      | Enum _ ->
-          compile_error "enum types not yet supported" (ASTDeclaration decl)
-      | _ -> ());
-      super#visit_declaration decl
   end
 
 (* Resolves the type specifiers in [decls]. All types that [decls] refer to
@@ -371,6 +538,74 @@ let resolve ctx decls = (new type_resolve_visitor ctx)#visit_toplevel decls
 let resolve_hll ctx decls =
   (new hll_type_resolve_visitor)#visit_toplevel decls;
   resolve ctx decls
+
+(* The object that a variable of the class [s] gets without an initializer is
+   made by the constructor without parameters. *)
+let check_default_constructor ctx (v : variable) =
+  match (v.type_spec.ty, v.initval) with
+  | Struct (name, _), None ->
+      let constructors = find_functions ctx (name ^ "@0") in
+      if
+        (not (List.is_empty constructors))
+        && List.for_all constructors ~f:(fun f -> not (List.is_empty f.params))
+      then
+        compile_error
+          (name ^ " has no constructor without parameters")
+          (ASTVariable v)
+  | _ -> ()
+
+(* Finds the methods of the class that implement its interfaces, and makes
+   its vtable. *)
+let define_interfaces ctx (s : structdecl) =
+  let jaf_s = Hashtbl.find_exn ctx.structs s.name in
+  let node = ASTDeclaration (StructDef s) in
+  let implementation (i : jaf_struct) (m : function_entry) =
+    let m = entry_fundecl m in
+    let candidates =
+      Hashtbl.find_multi ctx.functions (method_mangled_name s.name m.name)
+    in
+    match
+      List.find candidates ~f:(fun e ->
+          ft_compatible (ft_of_fundecl m) (ft_of_fundecl (entry_fundecl e)))
+    with
+    | Some e -> e
+    | None ->
+        compile_error
+          (Printf.sprintf "%s does not implement %s::%s" s.name i.name m.name)
+          node
+  in
+  let interfaces, vtable =
+    List.fold s.interfaces ~init:([], []) ~f:(fun (interfaces, vtable) ts ->
+        match ts.ty with
+        | IFace (name, _) ->
+            let i = Hashtbl.find_exn ctx.structs name in
+            ( (i, List.length vtable) :: interfaces,
+              vtable @ List.map i.vtable ~f:(implementation i) )
+        | t ->
+            compile_error
+              (jaf_type_to_string t ^ " is not an interface")
+              (ASTType ts))
+  in
+  jaf_s.interfaces <- List.rev interfaces;
+  jaf_s.vtable <- vtable
+
+(* Checks the rules that need the resolved types of all declarations, and
+   makes the vtables of the classes. *)
+let define_classes ctx decls =
+  List.iter decls ~f:(function
+    | Global ds -> List.iter ds.vars ~f:(check_default_constructor ctx)
+    | GlobalGroup gg ->
+        List.iter gg.vardecls ~f:(fun ds ->
+            List.iter ds.vars ~f:(check_default_constructor ctx))
+    | StructDef s ->
+        define_interfaces ctx s;
+        List.iter s.decls ~f:(function
+          | MemberDecl ds ->
+              List.iter ds.vars ~f:(check_default_constructor ctx)
+          | Property { backing_field = Some v; _ } ->
+              check_default_constructor ctx v
+          | _ -> ())
+    | Function _ | FuncTypeDef _ | DelegateDef _ | InterfaceDef _ | Enum _ -> ())
 
 let check_builtin_params builtin_type =
   (* All functions in HLL for a built-in type T must have a first argument of
@@ -387,20 +622,20 @@ let check_builtin_params builtin_type =
                  (jaf_type_to_string builtin_type))
               (ASTVariable param))
 
-(* The functions of a library with the same name are overloads, and have
-   different signatures. *)
+(* In AIN v11+, the functions of a library with the same name are overloads.
+   Two of them can have the same signature: each declaration is an entry of
+   the library, and the entries are numbered in order. *)
 let check_library ctx import_name (functions : fundecl list) =
-  let seen = Hashtbl.create (module String) in
-  List.iter functions ~f:(fun f ->
-      let overloads = Hashtbl.find_multi seen f.name in
-      if
-        List.exists overloads ~f:(same_signature f)
-        || ((not (List.is_empty overloads)) && ctx.version < 1100)
-      then
-        compile_error
-          ("Duplicate HLL function: " ^ f.name)
-          (ASTDeclaration (Function f));
-      Hashtbl.add_multi seen ~key:f.name ~data:f);
+  (if ctx.version < 1100 then
+     match
+       List.find_a_dup functions ~compare:(fun a b ->
+           String.compare a.name b.name)
+     with
+     | Some f ->
+         compile_error
+           ("Duplicate HLL function: " ^ f.name)
+           (ASTDeclaration (Function f))
+     | None -> ());
   if ctx.version >= 800 then
     match import_name with
     | "Int" -> check_builtin_params Int functions

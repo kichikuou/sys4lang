@@ -34,7 +34,8 @@ type resolved_name =
   | ResolvedBuiltin of Bytecode.builtin
   | UnresolvedName
 
-(* The member [name] of the class [s]. *)
+(* The member [name] of the class [s]. A static method is not a member of an
+   object. *)
 let find_member ctx (s : jaf_struct) name =
   match Hashtbl.find s.members name with
   | Some (MemberVariable v) -> Some (MemberVar v)
@@ -43,7 +44,7 @@ let find_member ctx (s : jaf_struct) name =
       | [] -> None
       | fs -> Some (MemberFunctions fs))
   | Some (MemberProperty p) -> Some (MemberProp p)
-  | None -> None
+  | Some MemberStaticMethod | None -> None
 
 let resolve_global ctx name =
   match Hashtbl.find ctx.globals name with

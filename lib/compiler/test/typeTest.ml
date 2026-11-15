@@ -1001,3 +1001,222 @@ let%expect_test "invalid accessors" =
         1 | delegate void D(); class C { int P { get; set {} } };
                                                       ^^^^^^
     |}]
+
+let v12_test input = type_test ~ain_version:(12, 0) input
+
+let%expect_test "interface declarations" =
+  v12_test
+    {|
+      interface I {
+        int P { get { return 1; } }
+      };
+    |};
+  [%expect
+    {|
+    -:3:17-34: accessor body in an interface
+        3 |         int P { get { return 1; } }
+                            ^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test
+    {|
+      interface I {
+        int P { get; preset {} }
+      };
+    |};
+  [%expect
+    {|
+    -:3:22-31: invalid accessor: preset
+        3 |         int P { get; preset {} }
+                                 ^^^^^^^^^
+    |}]
+
+let%expect_test "interface implementations" =
+  v12_test
+    {|
+      interface I {
+        int Area();
+      };
+      class C implements I {
+        float Area() { return 1.0; }
+      };
+    |};
+  [%expect
+    {|
+    -:5:7-7:9: C does not implement I::Area
+        5 |       class C implements I {
+        6 |         float Area() { return 1.0; }
+        7 |       };
+    |}];
+  v12_test
+    {|
+      interface I {
+        string Name { get; set; }
+      };
+      class C implements I {
+        string Name { get; }
+      };
+    |};
+  [%expect
+    {|
+    -:5:7-7:9: C does not implement I::Name::set
+        5 |       class C implements I {
+        6 |         string Name { get; }
+        7 |       };
+    |}];
+  v12_test {|
+      struct S { int n; };
+      class C implements S {};
+    |};
+  [%expect
+    {|
+    -:3:26-27: S is not an interface
+        3 |       class C implements S {};
+                                     ^
+    |}]
+
+let%expect_test "enum declarations" =
+  type_test ~ain_version:(11, 0) {|
+      enum E { A, B };
+    |};
+  [%expect
+    {|
+    -:2:7-23: enum types require AIN version 12 or later
+        2 |       enum E { A, B };
+                  ^^^^^^^^^^^^^^^^
+    |}];
+  v12_test {|
+      enum { A, B };
+    |};
+  [%expect
+    {|
+    -:2:7-21: anonymous enum types not supported
+        2 |       enum { A, B };
+                  ^^^^^^^^^^^^^^
+    |}];
+  v12_test {|
+      enum E { A = 1 << 2 };
+    |};
+  [%expect
+    {|
+    -:2:20-26: enum value must be an integer constant
+        2 |       enum E { A = 1 << 2 };
+                               ^^^^^^
+    |}];
+  v12_test {|
+      enum E { A, B, A };
+    |};
+  [%expect
+    {|
+    -:2:7-26: duplicate enum value: A
+        2 |       enum E { A, B, A };
+                  ^^^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test {|
+      enum E { A };
+      struct E {};
+    |};
+  [%expect
+    {|
+    -:3:7-19: E is already declared
+        3 |       struct E {};
+                  ^^^^^^^^^^^^
+    |}]
+
+let%expect_test "static method declarations" =
+  v12_test
+    {|
+      class C {
+        static int f() { return 0; }
+        int f(int x) { return x; }
+      };
+    |};
+  [%expect
+    {|
+    -:4:9-35: f is already declared as a static method
+        4 |         int f(int x) { return x; }
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test
+    {|
+      class C {
+        static int f(int x);
+      };
+      int C::f(string s) { return 0; }
+    |};
+  [%expect
+    {|
+    -:5:7-39: Function signature mismatch
+        5 |       int C::f(string s) { return 0; }
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "hooks" =
+  let test ?(ain_version = (12, 0)) members =
+    type_test ~ain_version
+      (Printf.sprintf "delegate void D(); class C { %s };" members)
+  in
+  test ~ain_version:(11, 0) "int P { get; set; preset {} }";
+  [%expect
+    {|
+    -:1:48-57: hooks require AIN version 12 or later
+        1 | delegate void D(); class C { int P { get; set; preset {} } };
+                                                           ^^^^^^^^^
+    |}];
+  test "int P { get; set; preset; }";
+  [%expect
+    {|
+    -:1:48-55: missing body of preset
+        1 | delegate void D(); class C { int P { get; set; preset; } };
+                                                           ^^^^^^^
+    |}];
+  test "int P { get { return 1; } set {} postset {} }";
+  [%expect
+    {|
+    -:1:63-73: hook of a property with accessor bodies
+        1 | delegate void D(); class C { int P { get { return 1; } set {} postset {} } };
+                                                                          ^^^^^^^^^^
+    |}];
+  test "int P { get; set; post {} }";
+  [%expect
+    {|
+    -:1:48-55: invalid accessor: post
+        1 | delegate void D(); class C { int P { get; set; post {} } };
+                                                           ^^^^^^^
+    |}];
+  test "event D E { preset {} }";
+  [%expect
+    {|
+    -:1:42-51: invalid accessor: preset
+        1 | delegate void D(); class C { event D E { preset {} } };
+                                                     ^^^^^^^^^
+    |}]
+
+let%expect_test "class without a constructor without parameters" =
+  v12_test
+    {|
+      class C {
+        C(int n);
+      };
+      C::C(int n) {}
+      class D {
+        C c;
+      };
+    |};
+  [%expect
+    {|
+    -:7:11-12: C has no constructor without parameters
+        7 |         C c;
+                      ^
+    |}];
+  v12_test
+    {|
+      class C {
+        C(int n);
+        C();
+      };
+      C::C(int n) {}
+      C::C() {}
+      C g;
+      ref C r;
+    |};
+  [%expect {| ok |}]

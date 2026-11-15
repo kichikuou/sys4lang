@@ -185,10 +185,17 @@ let accessor_kind name loc =
 (* An accessor or a hook of a property of the type [type_spec]. The accessor
    has the type of the property as it is written, in type specifiers of its
    own: "get" returns it, and "set", "add" and "remove" take it as the
-   parameter "value". *)
+   parameter "value". The hooks "preset" and "postset" take the location of a
+   value, as the parameter "newValue" or "oldValue". *)
 let accessor (type_spec : type_specifier) prop_name kind body loc =
   let own_type () = { type_spec with ty = type_spec.ty } in
   let void = implicit_void (fst loc) in
+  let hook_param name =
+    let ty = match type_spec.ty with Ref t -> t | t -> t in
+    vardecl Parameter false
+      { type_spec with ty = VarRef ty }
+      { name; loc; dims = []; initval = None }
+  in
   let return, params =
     match kind with
     | Get -> (own_type (), [])
@@ -198,7 +205,9 @@ let accessor (type_spec : type_specifier) prop_name kind body loc =
             vardecl Parameter false (own_type ())
               { name = "value"; loc; dims = []; initval = None };
           ] )
-    | Preset | Postset | Post -> (void, [])
+    | Preset -> (void, [ hook_param "newValue" ])
+    | Postset -> (void, [ hook_param "oldValue" ])
+    | Post -> (void, [])
   in
   {
     kind;

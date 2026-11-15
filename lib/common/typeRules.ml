@@ -95,6 +95,7 @@ let rec type_equal (expected : jaf_type) (actual : jaf_type) =
   | NullType, _
   | MemberPtr _, _ ->
       false
+  | (IFace _ | EnumType _ | Option _), _ -> jaf_type_equal expected actual
   | Untyped, _ -> compiler_bug "expected type is untyped" None
   | (Unresolved _ | UnresolvedGeneric _), _ ->
       compiler_bug "expected type is unresolved" None
