@@ -44,7 +44,7 @@ let find_member ctx (s : jaf_struct) name =
       | [] -> None
       | fs -> Some (MemberFunctions fs))
   | Some (MemberProperty p) -> Some (MemberProp p)
-  | Some MemberStaticMethod | None -> None
+  | Some (MemberStaticMethod | MemberMethodTemplate _) | None -> None
 
 let resolve_global ctx name =
   match Hashtbl.find ctx.globals name with

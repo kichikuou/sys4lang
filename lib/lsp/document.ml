@@ -120,21 +120,24 @@ let parse (ctx : Jaf.context) ~fname ?hll_import_name ?previous
   | toplevel ->
       Option.iter previous ~f:unregister;
       hide_predefined ctx predefined toplevel;
-      let errors =
-        if Option.is_some hll_import_name then []
+      (* The templates are registered, and are not analyzed. *)
+      let errors = Queue.create () in
+      let registered =
+        if Option.is_some hll_import_name then toplevel
         else
-          List.filter_map toplevel ~f:(fun decl ->
-              try
-                Declarations.register ctx [ decl ];
-                None
-              with e -> Some (make_error lexbuf e))
+          List.concat_map toplevel ~f:(fun decl ->
+              try Declarations.register ctx [ decl ]
+              with e ->
+                Queue.enqueue errors (make_error lexbuf e);
+                [ decl ])
       in
+      let errors = Queue.to_list errors in
       {
         ctx;
         path = fname;
         import_name = hll_import_name;
         lexbuf;
-        toplevel;
+        toplevel = registered;
         last_good_toplevel = toplevel;
         last_good_lexbuf = lexbuf;
         last_good_library = None;

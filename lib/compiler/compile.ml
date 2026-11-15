@@ -37,8 +37,7 @@ let parse_pass ctx sources read_file =
   List.map sources ~f:(function
     | Pje.Jaf f ->
         let jaf = parse_file ctx Parser.jaf f read_file in
-        Declarations.register ctx jaf;
-        Jaf (f, jaf)
+        Jaf (f, Declarations.register ctx jaf)
     | Pje.Hll (f, import_name) ->
         let hll = parse_file ctx Parser.hll f read_file in
         let hll_name = Stdlib.Filename.(chop_extension (basename f)) in
@@ -57,6 +56,11 @@ let layout_pass ctx program =
           Some
             (Declarations.register_library ctx hll ~hll_name ~import_name, hll))
   in
+  let program =
+    match Declarations.take_instances ctx with
+    | [] -> program
+    | instances -> program @ [ Jaf ("", instances) ]
+  in
   let jafs =
     List.concat_map program ~f:(function Jaf (_, jaf) -> jaf | Hll _ -> [])
   in
@@ -66,7 +70,7 @@ let layout_pass ctx program =
   let initializers =
     List.map (Initializers.generate ctx jafs) ~f:(fun f -> Function f)
   in
-  Declarations.register ctx initializers;
+  let initializers = Declarations.register ctx initializers in
   Declarations.resolve ctx initializers;
   Layout.layout ctx initializers;
   (* The global initializer has the last index, and its code comes first. *)

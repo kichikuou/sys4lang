@@ -1220,3 +1220,119 @@ let%expect_test "class without a constructor without parameters" =
       ref C r;
     |};
   [%expect {| ok |}]
+
+let%expect_test "templates" =
+  v12_test
+    {|
+      class Pair<T1, T2> {
+      public:
+        Pair();
+        T2 Second();
+        T1 m_first;
+        T2 m_second;
+        ref Pair<T2, T1> m_swapped;
+      };
+      Pair<T1, T2>::Pair() {}
+      B Pair<A, B>::Second() { return m_second; }
+      delegate void Handler<T>(ref T target);
+      Pair<string, array<int> > g_pair;
+      Handler<Pair<int, int> > g_handler;
+      DG_Func<int, string, void> g_func;
+    |};
+  [%expect {| ok |}];
+  v12_test {|
+      class Pair<T1, T2> {};
+      Pair<int> g;
+    |};
+  [%expect
+    {|
+    -:3:7-16: expected 2 type arguments, got 1
+        3 |       Pair<int> g;
+                  ^^^^^^^^^
+    |}];
+  v12_test {|
+      NoSuch<int> g;
+    |};
+  [%expect
+    {|
+    -:2:7-18: Undefined template: NoSuch
+        2 |       NoSuch<int> g;
+                  ^^^^^^^^^^^
+    |}];
+  v12_test {|
+      class Box<T> {};
+      delegate void Box<T>();
+    |};
+  [%expect
+    {|
+    -:3:7-30: Box is already declared
+        3 |       delegate void Box<T>();
+                  ^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test
+    {|
+      class Box<T> {
+      public:
+        void Set<U>(U v);
+      };
+      void Box<T>::Set<U>(U v) {}
+    |};
+  [%expect
+    {|
+    -:6:7-34: method templates of class templates not yet supported
+        6 |       void Box<T>::Set<U>(U v) {}
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test
+    {|
+      class C {
+      public:
+        void f<T>(T x);
+      };
+      void C::g<T>(T x) {}
+    |};
+  [%expect
+    {|
+    -:6:7-27: g is not declared in class C
+        6 |       void C::g<T>(T x) {}
+                  ^^^^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test
+    {|
+      class C {
+      public:
+        void f<T>(T x);
+      };
+      void C::f<T>(T x, int n) {}
+    |};
+  [%expect
+    {|
+    -:6:7-34: Function signature mismatch
+        6 |       void C::f<T>(T x, int n) {}
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  v12_test
+    {|
+      class C {
+      public:
+        void f();
+        void f<T>(T x);
+      };
+    |};
+  [%expect
+    {|
+    -:5:9-24: f is already declared as a method
+        5 |         void f<T>(T x);
+                    ^^^^^^^^^^^^^^^
+    |}];
+  v12_test {|
+      interface I {
+        void f<T>(T x);
+      };
+    |};
+  [%expect
+    {|
+    -:3:9-24: method template in an interface
+        3 |         void f<T>(T x);
+                    ^^^^^^^^^^^^^^^
+    |}]

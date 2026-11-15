@@ -56,25 +56,22 @@ let same_signature ctx (a : fundecl) (b : fundecl) =
    declaration. The definition gets them from the declaration. *)
 let inherit_declaration (decl : fundecl) (def : fundecl) =
   List.iter2_exn def.params decl.params ~f:(fun p d -> p.initval <- d.initval);
-  def.is_private <- decl.is_private
+  def.is_private <- decl.is_private;
+  def.is_static <- decl.is_static
 
-(* Registers [f]. A function whose signature differs from the registered
-   functions of the same name is a new overload if [can_overload] is true. *)
-let register_function ?(can_overload = true) ctx (f : fundecl) =
-  let name = mangled_name f in
+(* Adds [f] to the overloads of [name] in [table]. [same] tells if two
+   records are the declaration and the definition of one function. A function
+   that is not the same as the others is a new overload if [can_overload] is
+   true. *)
+let add_function table name ~same ~can_overload (f : fundecl) =
   let node = ASTDeclaration (Function f) in
-  let entries = Hashtbl.find_multi ctx.functions name in
-  let entry =
-    List.find entries ~f:(fun e -> same_signature ctx f (entry_fundecl e))
-  in
+  let entries = Hashtbl.find_multi table name in
+  let entry = List.find entries ~f:(fun e -> same f (entry_fundecl e)) in
   match (entry, f.body) with
   | None, _ ->
-      if
-        (not (List.is_empty entries))
-        && not (can_overload && ctx.version >= 1100)
-      then compile_error "Function signature mismatch" node;
-      Hashtbl.set ctx.functions ~key:name
-        ~data:(entries @ [ new_function_entry f ])
+      if (not (List.is_empty entries)) && not can_overload then
+        compile_error "Function signature mismatch" node;
+      Hashtbl.set table ~key:name ~data:(entries @ [ new_function_entry f ])
   | Some { def = Some _; _ }, Some _ ->
       compile_error "Duplicate function definition" node
   | Some ({ def = None; decl } as entry), Some _ ->
@@ -93,6 +90,21 @@ let register_function ?(can_overload = true) ctx (f : fundecl) =
       Option.iter def ~f:(inherit_declaration f);
       entry.decl <- Some f
 
+(* Registers [f]. Functions of the same name are overloads in AIN v11+. *)
+let register_function ?(can_overload = true) ctx (f : fundecl) =
+  add_function ctx.functions (mangled_name f) ~same:(same_signature ctx)
+    ~can_overload:(can_overload && ctx.version >= 1100)
+    f
+
+(* The key of a function template or a method template in the template
+   table. *)
+let template_key (f : fundecl) =
+  match f.class_name with Some c -> c ^ "::" ^ f.name | None -> f.name
+
+let register_function_template ?(can_overload = true) ctx (f : fundecl) =
+  add_function ctx.templates.function_templates (template_key f)
+    ~same:Template.same_signature ~can_overload f
+
 let register_global ctx decl (g : variable) =
   match Hashtbl.add ctx.globals ~key:g.name ~data:g with
   | `Duplicate ->
@@ -106,6 +118,8 @@ let check_type_name ctx name node =
     || Hashtbl.mem ctx.functypes name
     || Hashtbl.mem ctx.delegates name
     || Hashtbl.mem ctx.enums name
+    || Hashtbl.mem ctx.templates.classes name
+    || Hashtbl.mem ctx.templates.delegates name
   then compile_error (name ^ " is already declared") node
 
 let member_kind_name = function
@@ -115,14 +129,16 @@ let member_kind_name = function
   | MemberStaticMethod -> "a static method"
   | MemberProperty { is_event = true; _ } -> "an event"
   | MemberProperty _ -> "a property"
+  | MemberMethodTemplate _ -> "a method template"
 
-(* Adds the member [name] to the class. Only the overloads of a method share a
-   name. *)
+(* Adds the member [name] to the class. Only the overloads of a method or of
+   a method template share a name. *)
 let add_member (s : jaf_struct) name member node =
   match (Hashtbl.find s.members name, member) with
   | None, _ -> Hashtbl.set s.members ~key:name ~data:member
   | Some MemberMethod, MemberMethod
-  | Some MemberStaticMethod, MemberStaticMethod ->
+  | Some MemberStaticMethod, MemberStaticMethod
+  | Some (MemberMethodTemplate _), MemberMethodTemplate _ ->
       ()
   | Some (MemberVariable _), MemberVariable _ ->
       compile_error "duplicate member variable declaration" node
@@ -181,12 +197,9 @@ let check_property ctx ~in_interface (p : property) =
 let is_template_function (f : fundecl) =
   not (List.is_empty f.type_params && List.is_empty f.class_type_params)
 
-let templates_not_supported node =
-  compile_error "templates not yet supported" node
-
+(* Registers the class, and returns its declaration without the method
+   templates. *)
 let register_struct ctx (s : structdecl) =
-  if not (List.is_empty s.type_params) then
-    templates_not_supported (ASTDeclaration (StructDef s));
   check_type_name ctx s.name (ASTDeclaration (StructDef s));
   let unqualified_name = snd (Util.parse_qualified_name s.name) in
   let index = number_of_name ctx.struct_numbers s.name in
@@ -218,7 +231,13 @@ let register_struct ctx (s : structdecl) =
               (ASTDeclaration (Function f));
           register_method f
       | Method f when not (List.is_empty f.type_params) ->
-          templates_not_supported (ASTStructDecl decl)
+          f.class_name <- Some s.name;
+          f.class_index <- Some index;
+          f.is_private <- !in_private;
+          add_member jaf_s f.name
+            (MemberMethodTemplate (template_key f))
+            (ASTStructDecl decl);
+          register_function_template ctx f
       | Method f when f.is_static ->
           add_member jaf_s f.name MemberStaticMethod (ASTStructDecl decl);
           register_method f
@@ -230,7 +249,14 @@ let register_struct ctx (s : structdecl) =
           check_property ctx ~in_interface:false p;
           p.is_private <- !in_private;
           add_member jaf_s p.name (MemberProperty p) (ASTStructDecl decl);
-          List.iter p.accessors ~f:(fun a -> register_method a.func))
+          List.iter p.accessors ~f:(fun a -> register_method a.func));
+  {
+    s with
+    decls =
+      List.filter s.decls ~f:(function
+        | Method f -> List.is_empty f.type_params
+        | _ -> true);
+  }
 
 (* The methods of an interface have no definition. The accessors of its
    properties and events are methods. *)
@@ -252,7 +278,7 @@ let register_interface ctx (i : interfacedecl) =
   List.iter i.decls ~f:(fun decl ->
       match decl with
       | Method f when not (List.is_empty f.type_params) ->
-          templates_not_supported (ASTStructDecl decl)
+          compile_error "method template in an interface" (ASTStructDecl decl)
       | Method f ->
           add_member jaf_i f.name MemberMethod (ASTStructDecl decl);
           register_method f
@@ -287,41 +313,44 @@ let enum_values (e : enumdecl) =
       let n = match value with Some e -> eval e | None -> prev + 1 in
       (n, (name, n)))
 
+(* A declaration without a body that no source file has. [params] are the
+   names and the types of the parameters. *)
+let generated_declaration loc name return params =
+  let type_spec ty = { ty; location = loc } in
+  {
+    name;
+    loc;
+    return = type_spec return;
+    params =
+      List.map params ~f:(fun (name, ty) ->
+          {
+            name;
+            location = loc;
+            array_dim = [];
+            is_const = false;
+            is_private = false;
+            kind = Parameter;
+            type_spec = type_spec ty;
+            initval = None;
+            index = None;
+            name2 = None;
+            is_interface_decl = false;
+          });
+    body = None;
+    is_label = false;
+    is_lambda = false;
+    is_static = false;
+    type_params = [];
+    class_type_params = [];
+    is_private = false;
+    index = None;
+    class_name = None;
+    class_index = None;
+  }
+
 (* The functions that the compiler generates for the enum type [t]. *)
 let enum_functions name loc t =
-  let type_spec ty = { ty; location = loc } in
-  let make fname return params =
-    {
-      name = fname;
-      loc;
-      return = type_spec return;
-      params =
-        List.map params ~f:(fun (name, ty) ->
-            {
-              name;
-              location = loc;
-              array_dim = [];
-              is_const = false;
-              is_private = false;
-              kind = Parameter;
-              type_spec = type_spec ty;
-              initval = None;
-              index = None;
-              name2 = None;
-              is_interface_decl = false;
-            });
-      body = None;
-      is_label = false;
-      is_lambda = false;
-      is_static = false;
-      type_params = [];
-      class_type_params = [];
-      is_private = false;
-      index = None;
-      class_name = None;
-      class_index = None;
-    }
-  in
+  let make = generated_declaration loc in
   [
     make (name ^ "@String") String [ ("value", t) ];
     make (name ^ "::Parse") (Option t) [ ("value", String) ];
@@ -348,58 +377,112 @@ let register_enum ctx (e : enumdecl) =
     ~data:{ name; loc = e.loc; index; values; functions };
   List.iter functions ~f:(register_function ctx)
 
+(* The class that declares the method that [f] defines outside of the class,
+   and the name of the method. *)
+let class_of_definition ctx (f : fundecl) =
+  match Util.parse_qualified_name f.name with
+  | None, _ -> None
+  | Some qual, name ->
+      Option.map (Hashtbl.find ctx.structs qual) ~f:(fun s -> (s, name))
+
+(* Makes the definition [f] a method of the class [s]. *)
+let set_class_of_definition (f : fundecl) (s : jaf_struct) name =
+  f.name <- name;
+  f.class_name <- Some s.name;
+  f.class_index <- Some s.index
+
+let not_declared_in_class (f : fundecl) (s : jaf_struct) =
+  compile_error
+    (f.name ^ " is not declared in class " ^ s.name)
+    (ASTDeclaration (Function f))
+
+(* A function with type parameters. A definition of a method template outside
+   of its class defines a method template that the class declares. *)
+let register_template_definition ctx (f : fundecl) =
+  let node = ASTDeclaration (Function f) in
+  if not (List.is_empty f.class_type_params) then (
+    if not (List.is_empty f.type_params) then
+      compile_error "method templates of class templates not yet supported" node;
+    match Util.parse_qualified_name f.name with
+    | Some class_name, _ ->
+        Hashtbl.update ctx.templates.class_methods class_name ~f:(fun defs ->
+            Option.value defs ~default:[] @ [ f ])
+    | None, _ -> compiler_bug "unqualified method definition" (Some node))
+  else
+    match (f.class_name, class_of_definition ctx f) with
+    | None, Some (s, name) ->
+        set_class_of_definition f s name;
+        if not (Hashtbl.mem ctx.templates.function_templates (template_key f))
+        then not_declared_in_class f s;
+        register_function_template ~can_overload:false ctx f
+    | _ -> register_function_template ctx f
+
+(* Registers the declaration. Returns [None] for a template, and the
+   declaration without its templates for the others. *)
 let register_declaration ctx decl =
   match decl with
-  | Global ds -> List.iter ds.vars ~f:(register_global ctx decl)
+  | Global ds ->
+      List.iter ds.vars ~f:(register_global ctx decl);
+      Some decl
   | GlobalGroup gg ->
       if ctx.version < 500 then
         compile_error "Global groups require AIN version 5 or later"
           (ASTDeclaration decl);
       List.iter gg.vardecls ~f:(fun ds ->
-          List.iter ds.vars ~f:(register_global ctx (Global ds)))
+          List.iter ds.vars ~f:(register_global ctx (Global ds)));
+      Some decl
+  | Function f when is_template_function f ->
+      register_template_definition ctx f;
+      None
   | Function ({ class_name = Some class_name; _ } as f) ->
       (* A generated method. *)
       Option.iter (Hashtbl.find ctx.structs class_name) ~f:(fun s ->
           add_member s f.name MemberMethod (ASTDeclaration decl));
-      register_function ctx f
-  | (Function f | DelegateDef f) when is_template_function f ->
-      templates_not_supported (ASTDeclaration decl)
-  | Function f -> (
+      register_function ctx f;
+      Some decl
+  | Function f ->
       (* A definition of a method outside of its class defines a method that
          the class declares. *)
-      let class_of_method =
-        match Util.parse_qualified_name f.name with
-        | None, _ -> None
-        | Some qual, name ->
-            Option.map (Hashtbl.find ctx.structs qual) ~f:(fun s -> (s, name))
-      in
-      match class_of_method with
+      (match class_of_definition ctx f with
       | None -> register_function ctx f
       | Some (s, name) ->
-          f.name <- name;
-          f.class_name <- Some s.name;
-          f.class_index <- Some s.index;
+          set_class_of_definition f s name;
           (match Hashtbl.find s.members name with
           | Some MemberStaticMethod -> f.is_static <- true
           | _ -> ());
           if not (Hashtbl.mem ctx.functions (mangled_name f)) then
-            compile_error
-              (f.name ^ " is not declared in class " ^ s.name)
-              (ASTDeclaration decl);
-          register_function ~can_overload:false ctx f)
+            not_declared_in_class f s;
+          register_function ~can_overload:false ctx f);
+      Some decl
   | FuncTypeDef f ->
       check_type_name ctx f.name (ASTDeclaration decl);
       Hashtbl.add_exn ctx.functypes ~key:f.name ~data:f;
-      f.index <- Some (number_of_name ctx.functype_numbers f.name)
+      f.index <- Some (number_of_name ctx.functype_numbers f.name);
+      Some decl
+  | DelegateDef f when is_template_function f ->
+      check_type_name ctx f.name (ASTDeclaration decl);
+      Hashtbl.add_exn ctx.templates.delegates ~key:f.name ~data:f;
+      None
   | DelegateDef f ->
       check_type_name ctx f.name (ASTDeclaration decl);
       Hashtbl.add_exn ctx.delegates ~key:f.name ~data:f;
-      f.index <- Some (number_of_name ctx.delegate_numbers f.name)
-  | StructDef s -> register_struct ctx s
-  | InterfaceDef i -> register_interface ctx i
-  | Enum e -> register_enum ctx e
+      f.index <- Some (number_of_name ctx.delegate_numbers f.name);
+      Some decl
+  | StructDef s when not (List.is_empty s.type_params) ->
+      check_type_name ctx s.name (ASTDeclaration decl);
+      Hashtbl.add_exn ctx.templates.classes ~key:s.name ~data:s;
+      None
+  | StructDef s -> Some (StructDef (register_struct ctx s))
+  | InterfaceDef i ->
+      register_interface ctx i;
+      Some decl
+  | Enum e ->
+      register_enum ctx e;
+      Some decl
 
-let register ctx decls = List.iter decls ~f:(register_declaration ctx)
+(* Registers the declarations. Returns them without the templates, which stay
+   in the template table of the context. *)
+let register ctx decls = List.filter_map decls ~f:(register_declaration ctx)
 
 (* Unregistration removes what the registration of a declaration put in the
    tables. The numbers of types stay. The other declaration of a function stays
@@ -410,8 +493,8 @@ let remove_if_same table name value =
   | Some v when phys_equal v value -> Hashtbl.remove table name
   | _ -> ()
 
-let unregister_function ctx (f : fundecl) =
-  Hashtbl.change ctx.functions (mangled_name f) ~f:(fun entries ->
+let remove_function table name (f : fundecl) =
+  Hashtbl.change table name ~f:(fun entries ->
       let remove = function Some d when phys_equal d f -> None | d -> d in
       let entries =
         List.filter (Option.value entries ~default:[]) ~f:(fun e ->
@@ -421,6 +504,11 @@ let unregister_function ctx (f : fundecl) =
       in
       if List.is_empty entries then None else Some entries)
 
+let unregister_function ctx (f : fundecl) =
+  if List.is_empty f.type_params then
+    remove_function ctx.functions (mangled_name f) f
+  else remove_function ctx.templates.function_templates (template_key f) f
+
 let unregister_declaration ctx decl =
   let unregister_globals (ds : vardecls) =
     List.iter ds.vars ~f:(fun g -> remove_if_same ctx.globals g.name g)
@@ -428,9 +516,24 @@ let unregister_declaration ctx decl =
   match decl with
   | Global ds -> unregister_globals ds
   | GlobalGroup gg -> List.iter gg.vardecls ~f:unregister_globals
+  | Function f when not (List.is_empty f.class_type_params) ->
+      Option.iter
+        (fst (Util.parse_qualified_name f.name))
+        ~f:
+          (Hashtbl.change ctx.templates.class_methods ~f:(fun defs ->
+               match
+                 List.filter (Option.value defs ~default:[]) ~f:(fun d ->
+                     not (phys_equal d f))
+               with
+               | [] -> None
+               | defs -> Some defs))
   | Function f -> unregister_function ctx f
   | FuncTypeDef f -> remove_if_same ctx.functypes f.name f
+  | DelegateDef f when is_template_function f ->
+      remove_if_same ctx.templates.delegates f.name f
   | DelegateDef f -> remove_if_same ctx.delegates f.name f
+  | StructDef s when not (List.is_empty s.type_params) ->
+      remove_if_same ctx.templates.classes s.name s
   | StructDef { name; loc; decls; _ } | InterfaceDef { name; loc; decls } ->
       (match Hashtbl.find ctx.structs name with
       | Some jaf_s when phys_equal jaf_s.loc loc ->
@@ -466,10 +569,44 @@ class hll_type_resolve_visitor =
       | _ -> ()
   end
 
+(* DG_Func<A1, ..., An, R> is the delegate type R(A1, ..., An). [name] is the
+   name of the instance. *)
+let dg_func_instance name args loc =
+  let params, return =
+    match List.rev args with
+    | return :: params -> (List.rev params, return)
+    | [] -> CompileError.raise "DG_Func requires a type argument" loc
+  in
+  let param_name i =
+    match params with [ _ ] -> "arg" | _ -> Printf.sprintf "arg%d" (i + 1)
+  in
+  generated_declaration loc name return
+    (List.mapi params ~f:(fun i t -> (param_name i, t)))
+
+(* The declarations of the instance of the class template or the delegate
+   template [name] for the type arguments [args]. *)
+let instance_declarations ctx name args loc =
+  match
+    ( Hashtbl.find ctx.templates.classes name,
+      Hashtbl.find ctx.templates.delegates name )
+  with
+  | Some t, _ ->
+      Template.instantiate_class t
+        (Hashtbl.find_multi ctx.templates.class_methods name)
+        args loc
+  | None, Some t -> [ DelegateDef (Template.instantiate_delegate t args loc) ]
+  | None, None when String.equal name "DG_Func" ->
+      [
+        DelegateDef
+          (dg_func_instance (Template.instance_name name args) args loc);
+      ]
+  | None, None -> CompileError.raise ("Undefined template: " ^ name) loc
+
 (*
  * AST pass to resolve user-defined types (struct/enum/function types).
+ * [resolve] resolves the declarations of a template instance.
  *)
-class type_resolve_visitor ctx =
+class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
   object (self)
     inherit ivisitor as super
 
@@ -491,11 +628,31 @@ class type_resolve_visitor ctx =
                       | "IMainSystem" -> IMainSystem
                       | _ -> compile_error ("Undefined type: " ^ name) node))))
 
+    (* The name of the instance of the template [name] for the type arguments
+       [args]. The instance is made, registered, and resolved at its first
+       use. *)
+    method instance name args (ts : type_specifier) =
+      let instance = Template.instance_name name args in
+      if
+        not
+          (Hashtbl.mem ctx.structs instance
+          || Hashtbl.mem ctx.delegates instance)
+      then (
+        let decls =
+          register ctx (instance_declarations ctx name args ts.location)
+        in
+        ctx.templates.type_instances <-
+          (name, args) :: ctx.templates.type_instances;
+        Queue.enqueue ctx.templates.pending decls;
+        resolve decls);
+      instance
+
     method! visit_type_specifier ts =
       let rec resolve t =
         match t with
         | Unresolved t -> self#resolve_type t (ASTType ts)
-        | UnresolvedGeneric _ -> templates_not_supported (ASTType ts)
+        | UnresolvedGeneric (name, args) ->
+            self#resolve_type (self#instance name args ts) (ASTType ts)
         | Ref t -> ( match resolve t with IFace _ as t -> t | t -> Ref t)
         | Array t -> Array (resolve t)
         | VarRef t -> VarRef (resolve t)
@@ -533,7 +690,15 @@ class type_resolve_visitor ctx =
 
 (* Resolves the type specifiers in [decls]. All types that [decls] refer to
    must be registered. *)
-let resolve ctx decls = (new type_resolve_visitor ctx)#visit_toplevel decls
+let rec resolve ctx decls =
+  (new type_resolve_visitor ctx ~resolve:(resolve ctx))#visit_toplevel decls
+
+(* Takes the declarations of the template instances that are made since the
+   last call. *)
+let take_instances ctx =
+  let instances = List.concat (Queue.to_list ctx.templates.pending) in
+  Queue.clear ctx.templates.pending;
+  instances
 
 let resolve_hll ctx decls =
   (new hll_type_resolve_visitor)#visit_toplevel decls;

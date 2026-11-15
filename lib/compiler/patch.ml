@@ -831,7 +831,7 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
   (* Register the declarations. The types get the indices of the base AIN. *)
   number_base_types ctx base_info;
   let decls = List.map entries ~f:(fun e -> e.decl) in
-  Declarations.register ctx decls;
+  let decls = Declarations.register ctx decls in
   check_new_types ctx base_info sel decls;
   Declarations.resolve ctx decls;
   (* Bind the declarations to the base AIN entries, and write the new
@@ -879,7 +879,7 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
   let generated =
     List.map (struct_initializers @ global_initializer) ~f:(fun f -> Function f)
   in
-  Declarations.register ctx generated;
+  let generated = Declarations.register ctx generated in
   Declarations.resolve ctx generated;
   Layout.layout ~allocator ctx generated;
   let initializers =

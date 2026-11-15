@@ -452,6 +452,8 @@ type member =
   | MemberMethod
   | MemberStaticMethod
   | MemberProperty of property
+  (* The key of the method templates in the template table of the context. *)
+  | MemberMethodTemplate of string
 
 let new_library hll_name index (functions : fundecl list) =
   let table = Hashtbl.create (module String) in
@@ -518,6 +520,26 @@ let number_of_name numbering name =
       numbering.next <- n + 1;
       n)
 
+(* The templates, and their instances. A template is not type-checked; an
+   instance is a copy of it with the type arguments in place of the type
+   parameters, and is an ordinary declaration. *)
+type templates = {
+  classes : (string, structdecl) Hashtbl.t;
+  (* The definitions of the methods of a class template outside of the class,
+     by the name of the class template. *)
+  class_methods : (string, fundecl list) Hashtbl.t;
+  delegates : (string, fundecl) Hashtbl.t;
+  (* Function templates by name, and method templates by the name of the
+     class, "::", and the name of the method. *)
+  function_templates : (string, function_entry list) Hashtbl.t;
+  (* The declarations of the instances that the later passes have not
+     processed. Whoever makes instances takes them from here. *)
+  pending : declaration list Queue.t;
+  (* The name of the template and the type arguments of each instance of a
+     class template or a delegate template, newest first. *)
+  mutable type_instances : (string * jaf_type list) list;
+}
+
 type context = {
   ain : Ain.t;
   version : int; (* ain_major_version * 100 + ain_minor_version *)
@@ -537,6 +559,7 @@ type context = {
   functypes : (string, fundecl) Hashtbl.t;
   delegates : (string, fundecl) Hashtbl.t;
   libraries : (string, library) Hashtbl.t;
+  templates : templates;
 }
 
 let new_function_entry (f : fundecl) =
@@ -1166,4 +1189,13 @@ let create_context ?(constants : variable list = [])
     functypes = Hashtbl.create (module String);
     delegates = Hashtbl.create (module String);
     libraries = Hashtbl.create (module String);
+    templates =
+      {
+        classes = Hashtbl.create (module String);
+        class_methods = Hashtbl.create (module String);
+        delegates = Hashtbl.create (module String);
+        function_templates = Hashtbl.create (module String);
+        pending = Queue.create ();
+        type_instances = [];
+      };
   }
