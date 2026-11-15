@@ -643,9 +643,11 @@ class type_analyze_visitor ctx =
               (* TODO: separate error type for this? *)
               undefined_variable_error (struc.name ^ "." ^ name) node)
 
-    (* In AIN v12, "new C(args)" calls a constructor that the class
+    (* In AIN v11+, "new C(args)" calls a constructor that the class
        declares, with the default values of the omitted arguments. A class
-       that declares no constructor takes no arguments. *)
+       that declares no constructor takes no arguments. In AIN v11, the
+       parentheses take no arguments. "new C()" and "new C" make the same
+       object, and differ only in the code. *)
     method private type_new_call (expr : expression) (e : expression)
         (ts : type_specifier) args =
       let node = ASTExpression expr in
@@ -653,12 +655,22 @@ class type_analyze_visitor ctx =
         List.filter (find_functions ctx (name ^ "@0")) ~f:is_constructor
       in
       match ts.ty with
-      | Struct (name, _) when ctx.version >= 1200 -> (
+      | Struct (name, _)
+        when ctx.version >= 1200 || (ctx.version >= 1100 && List.is_empty args)
+        -> (
           match constructors name with
-          | [] ->
+          | [] -> (
               if not (List.is_empty args) then arity_error name 0 args node;
-              expr.node <- New ts;
-              self#type_new expr ts
+              (* "new C()" calls the initializer C@0 that the compiler makes
+                 as the constructor of the struct table. *)
+              match find_functions ctx (name ^ "@0") with
+              | [ f ] ->
+                  e.ty <- Ref ts.ty;
+                  expr.node <- Call (e, [], ConstructorCall f);
+                  expr.ty <- Ref ts.ty
+              | _ ->
+                  expr.node <- New ts;
+                  self#type_new expr ts)
           | fs ->
               let f, s =
                 select_overload name
