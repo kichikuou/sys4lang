@@ -34,16 +34,23 @@ let rec is_lvalue ctx = function
   | { node = NullCond (_, body); _ } -> is_lvalue ctx body
   | _ -> false
 
+(* True if [e] casts an interface value to a class. The value is the object,
+   or NULL. *)
+let is_class_cast (e : expression) =
+  match e.node with Cast (Struct _, { ty = IFace _; _ }) -> true | _ -> false
+
 (* A value from which a reference can be made: NULL, a reference, this, and
-   an lvalue. AIN v11+ can refer to the object that a call returns, and AIN v12
-   to the other temporary objects. *)
+   an lvalue. An interface value refers to an object. AIN v11+ can refer to
+   the object that a call returns, and AIN v12 to the other temporary objects
+   and to the object of a cast from an interface. *)
 let is_referenceable ctx = function
-  | { ty = NullType | Ref _; _ } -> true
+  | { ty = NullType | Ref _ | IFace _; _ } -> true
   | { node = This; _ } -> true
   | { node = Call _; _ } when ctx.version >= 1100 -> true
   | { node = ArrayLiteral _ | NullCoalesce _ | Ternary _; _ }
     when ctx.version >= 1200 ->
       true
+  | e when ctx.version >= 1200 && is_class_cast e -> true
   | e -> is_lvalue ctx e
 
 (* The type of a "?." chain whose value has the type [t] when the root is not
@@ -140,8 +147,10 @@ let type_castable (dst : jaf_type) (src : jaf_type) =
   match (dst, src) with
   (* FIXME: cast to void should be allowed *)
   | Void, _ -> compiler_bug "type checker cast to void type" None
-  | (Int | LongInt | Bool | Float | String), (Int | LongInt | Bool | Float) ->
+  | ( (Int | LongInt | Bool | Float | String),
+      (Int | LongInt | Bool | Float | EnumType _) ) ->
       numeric_convertible src dst
+  | EnumType _, (Int | LongInt | Bool | EnumType _) -> true
   | _ -> false
 
 (* Checks that the value of [actual] has the type [expected]. A conditional
@@ -197,16 +206,16 @@ let ref_type_check parent expected (actual : expression) =
 let type_check_numeric ctx parent (actual : expression) =
   maybe_deref ctx actual;
   match actual.ty with
-  | Int | Bool | LongInt | Float -> ()
+  | Int | Bool | LongInt | Float | EnumType _ -> ()
   | Untyped ->
       compiler_bug "tried to type check untyped expression" (Some parent)
   | _ -> type_error Int (Some actual) parent
 
-(* The name of the class of the object [actual] of a member access. In AIN
-   v11+, the object can be a temporary object. *)
+(* The name of the class or the interface of the object [actual] of a member
+   access. In AIN v11+, the object can be a temporary object. *)
 let type_check_member_lhs ctx parent (actual : expression) =
   match actual.ty with
-  | Ref (Struct (name, _)) -> name
+  | Ref (Struct (name, _)) | IFace (name, _) -> name
   | Struct (name, _) -> (
       match actual.node with
       | Ident _ | Member _ | Subscript _ | This | ChainRoot | NullCond _ -> name
@@ -269,9 +278,15 @@ let convert_numeric parent t (e : expression) =
   if not (numeric_convertible e.ty t) then type_error t (Some e) parent;
   insert_cast t e
 
+(* An enum value is an int in an operation. *)
+let enum_to_int (e : expression) =
+  match e.ty with EnumType _ -> insert_cast Int e | _ -> ()
+
 let type_coerce_numerics ctx parent op a b =
   type_check_numeric ctx parent a;
   type_check_numeric ctx parent b;
+  enum_to_int a;
+  enum_to_int b;
   let coerce t e =
     convert_numeric parent t e;
     t
@@ -389,6 +404,23 @@ let is_hll_func_value (e : expression) =
   | TyMethod _, _ | TyFunction _, FuncAddr _ -> true
   | _ -> false
 
+(* True if the class [class_name] implements the interface of the index
+   [iface_index]. *)
+let implements ctx class_name iface_index =
+  match Hashtbl.find ctx.structs class_name with
+  | Some s -> List.exists s.interfaces ~f:(fun (i, _) -> i.index = iface_index)
+  | None -> false
+
+(* Checks that [rhs] can be put in a location of the interface type [t]:
+   NULL, a value of [t], or an object of a class that implements [t]. The
+   object is converted to [t]. *)
+let check_interface_value ctx parent t (rhs : expression) =
+  maybe_deref ctx rhs;
+  match (t, rhs.ty) with
+  | IFace (_, i), Struct (name, _) when implements ctx name i ->
+      insert_cast t rhs
+  | _ -> type_check ctx parent t rhs
+
 (* Checks that the value of [rhs] can be put in a location of the type [t]:
    the rule of initialization, assignment, value arguments, and value
    returns. *)
@@ -416,6 +448,13 @@ let rec check_assign ctx parent t (rhs : expression) =
   | (Int | LongInt | Bool | Float), _ ->
       type_check_numeric ctx parent rhs;
       convert_numeric parent t rhs
+  | EnumType (_, i), _ -> (
+      type_check_numeric ctx parent rhs;
+      match rhs.ty with
+      | Float -> type_error t (Some rhs) parent
+      | EnumType (_, j) when i = j -> ()
+      | _ -> insert_cast t rhs)
+  | IFace _, _ -> check_interface_value ctx parent t rhs
   | Struct _, _ -> (
       match rhs.ty with
       | Ref t' when type_equal t t' -> ()
@@ -444,8 +483,12 @@ let check_funarg_or_return ctx parent t (rhs : expression) =
 let is_ref_property (p : property) =
   match p.type_spec.ty with Ref _ -> true | _ -> false
 
+let is_interface_property (p : property) =
+  match p.type_spec.ty with IFace _ -> true | _ -> false
+
 (* Checks the statement "lhs <- rhs". The left side is a variable, a member,
-   or an array element of a reference type, or a ref property. *)
+   or an array element of a reference type or an interface type, or a ref
+   property or a property of an interface type. *)
 let check_ref_assign ctx parent (lhs : expression) (rhs : expression) =
   (* rhs must be a ref, or an lvalue in order to create a reference to it *)
   check_referenceable ctx rhs parent;
@@ -453,6 +496,7 @@ let check_ref_assign ctx parent (lhs : expression) (rhs : expression) =
   let rec check (lhs : expression) =
     let check_target = function
       | Ref t -> ref_type_check parent t rhs
+      | IFace _ as t -> check_interface_value ctx parent t rhs
       | _ -> type_error (Ref rhs.ty) (Some lhs) parent
     in
     match lhs.node with
@@ -461,7 +505,7 @@ let check_ref_assign ctx parent (lhs : expression) (rhs : expression) =
         check_target (variable_value_type v)
     | Member (_, _, ClassVariable _) | Subscript _ -> check_target lhs.ty
     | Member (_, _, ClassProperty p) ->
-        if not (is_ref_property p) then
+        if not (is_ref_property p || is_interface_property p) then
           compile_error "The left side of <- is not a ref property." parent;
         if Option.is_none (find_accessor p Set) then
           compile_error ("No set accessor: " ^ p.name) parent;

@@ -140,7 +140,11 @@ type ident_type =
   | CapturedVariable of int * variable
   | GlobalVariable of variable
   | GlobalConstant of variable
+  (* The value of an enum, by its name. *)
+  | EnumValue of jaf_enum * string
   | FunctionName of string
+  (* The key of function templates in the template table of the context. *)
+  | TemplateName of string
   | HLLName of library
   | System
   | BuiltinFunction of Bytecode.builtin
@@ -151,15 +155,22 @@ and member_type =
   | ClassConst of variable
   | ClassMethod of fundecl
   | ClassProperty of property
+  (* The key of method templates in the template table of the context. *)
+  | MethodTemplate of string
   | HLLFunction of library * string
   | SystemFunction of Bytecode.syscall
   | BuiltinMethod of Bytecode.builtin
   | BuiltinHLL of library
+  (* A function of an enum that takes the value of the enum as its first
+     argument. *)
+  | EnumFunction of fundecl
 
 and call_type =
   | UnresolvedCall
   | FunctionCall of fundecl
   | MethodCall of fundecl
+  (* The call of a constructor of the object of a new expression. *)
+  | ConstructorCall of fundecl
   | HLLCall of library * fundecl
   | SystemCall of Bytecode.syscall
   | BuiltinCall of Bytecode.builtin
@@ -317,6 +328,16 @@ and property = {
   loc : location;
 }
 
+(* [values] are in the order of declaration. [functions] are the functions
+   that the compiler generates for the enum. *)
+and jaf_enum = {
+  name : string;
+  loc : location;
+  index : int;
+  values : (string * int) list;
+  functions : fundecl list;
+}
+
 (* [functions] maps a name to its overloads. The index of an HLL function is
    its position in the library. *)
 and library = {
@@ -380,10 +401,11 @@ let method_mangled_name class_name name =
 
 let static_method_mangled_name class_name name = class_name ^ "::" ^ name
 
+(* The name of a lambda in a static method has no class. *)
 let mangled_name fdecl =
   match fdecl.class_name with
-  | Some s when fdecl.is_static && not fdecl.is_lambda ->
-      static_method_mangled_name s fdecl.name
+  | Some _ when fdecl.is_static && fdecl.is_lambda -> fdecl.name
+  | Some s when fdecl.is_static -> static_method_mangled_name s fdecl.name
   | Some s -> method_mangled_name s fdecl.name
   | None -> fdecl.name
 
@@ -482,7 +504,8 @@ let new_library hll_name index (functions : fundecl list) =
 
 (* The function of [lib] with the given name. If the name is overloaded, this
    is the first overload. *)
-let find_hll_function lib name = List.hd (Hashtbl.find_multi lib.functions name)
+let find_hll_function (lib : library) name =
+  List.hd (Hashtbl.find_multi lib.functions name)
 
 (* One function of an overload set. [decl] is a declaration without a body: a
    prototype, or a method declaration in a class. [def] is the definition. An
@@ -517,16 +540,6 @@ let new_jaf_struct ?(is_interface = false) name loc index =
     vtable = [];
   }
 
-(* [values] are in the order of declaration. [functions] are the functions
-   that the compiler generates for the enum. *)
-type jaf_enum = {
-  name : string;
-  loc : location;
-  index : int;
-  values : (string * int) list;
-  functions : fundecl list;
-}
-
 (* Gives a number to each name, in the order of first use. A name keeps its
    number while the table exists. *)
 type numbering = { numbers : (string, int) Hashtbl.t; mutable next : int }
@@ -557,6 +570,9 @@ type templates = {
   (* The name of the template and the type arguments of each instance of a
      class template or a delegate template, newest first. *)
   mutable type_instances : (string * jaf_type list) list;
+  (* The instances of function templates and method templates by their AIN
+     names, with the template entries that they are made from. *)
+  function_instances : (string, (function_entry * fundecl) list) Hashtbl.t;
 }
 
 type context = {
@@ -1225,5 +1241,6 @@ let create_context ?(constants : variable list = [])
         function_templates = Hashtbl.create (module String);
         pending = Queue.create ();
         type_instances = [];
+        function_instances = Hashtbl.create (module String);
       };
   }

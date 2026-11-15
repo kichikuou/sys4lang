@@ -73,9 +73,10 @@ let rec copy_expr s (e : expression) : expression =
       | MemberAddr _ | This | Null | ChainRoot ) as node ->
         node
     | Ident (name, k) -> (
-        (* A type parameter as the name of a cast. *)
+        (* A type parameter as the name of a cast. A cast to "ref T" is the
+           cast to T. *)
         match List.Assoc.find s name ~equal:String.equal with
-        | Some t -> Ident (type_name t, k)
+        | Some (Ref t | t) -> Ident (type_name t, k)
         | None -> Ident (name, k))
     | Unary (op, a) -> Unary (op, expr a)
     | Binary (op, a, b) -> Binary (op, expr a, expr b)
@@ -224,6 +225,13 @@ let instantiate_class (t : structdecl) definitions args loc =
 
 (* The instance of the delegate template [t] for the type arguments [args]. *)
 let instantiate_delegate (t : fundecl) args loc =
+  let s = make_substitution loc t.type_params args in
+  { (copy_fundecl s t) with name = instance_name t.name args; type_params = [] }
+
+(* The instance of the function template or the method template [t] for the
+   type arguments [args]. Its name is the name of [t] with the type
+   arguments. *)
+let instantiate_function (t : fundecl) args loc =
   let s = make_substitution loc t.type_params args in
   { (copy_fundecl s t) with name = instance_name t.name args; type_params = [] }
 

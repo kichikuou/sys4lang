@@ -309,7 +309,9 @@ class jaf_compiler ctx debug_info =
             (Some (ASTExpression expr))
       | Ident (_, UnresolvedIdent) ->
           compiler_bug "identifier type is none" (Some (ASTExpression expr))
-      | Ident (_, CapturedVariable _) | Member (_, _, ClassProperty _) ->
+      | Ident (_, (CapturedVariable _ | EnumValue _ | TemplateName _))
+      | Member (_, _, (ClassProperty _ | MethodTemplate _ | EnumFunction _))
+      | Call (_, _, ConstructorCall _) ->
           self#unsupported_syntax (ASTExpression expr)
       | Unary (UPlus, e) -> self#compile_expression e
       | Unary (UMinus, e) ->

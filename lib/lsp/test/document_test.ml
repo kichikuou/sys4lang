@@ -2,10 +2,10 @@ open Base
 open Common
 open System4_lsp
 
-let analyze source =
+let analyze ?(version = 4) source =
   let doc =
     Document.create
-      (Jaf.create_context ~loose_functype_check:true (Ain.create 4 0))
+      (Jaf.create_context ~loose_functype_check:true (Ain.create version 0))
       ~fname:"test.jaf" source
   in
   if List.is_empty doc.errors then Stdio.print_endline "ok"
@@ -418,3 +418,18 @@ let%expect_test "label_is_a_statement" =
       }
     |};
   [%expect {| ok |}]
+
+let%expect_test "member initializers in the declaration" =
+  analyze ~version:12
+    {|
+      class C {
+      public:
+        int width = 640;
+        int height = width * 3 / 4;
+        int area = this.Area();
+        ref C self = this;
+        int bad = m_undefined;
+        int Area() { return width * height; }
+      };
+    |};
+  [%expect {| (7, 18) - (7, 29) Undefined variable: m_undefined |}]

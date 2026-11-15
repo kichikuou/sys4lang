@@ -44,6 +44,25 @@ let parse_pass ctx sources read_file =
         Hll (hll_name, import_name, hll)
     | _ -> failwith "unreachable")
 
+(* Registers, resolves, and lays out the initializers of [decls], and returns
+   them. *)
+let generate_initializers ctx decls =
+  let initializers =
+    List.map (Initializers.generate ctx decls) ~f:(fun f -> Function f)
+  in
+  let initializers = Declarations.register ctx initializers in
+  Declarations.resolve ctx initializers;
+  Layout.layout ctx initializers;
+  initializers
+
+(* Prepares the resolved declarations for type analysis: defines the classes,
+   gives bodies to the auto-implemented accessors, and writes the AIN
+   tables. *)
+let define_declarations ctx decls =
+  Declarations.define_classes ctx decls;
+  AutoAccessor.generate decls;
+  Layout.layout ctx decls
+
 (* pass 2: Resolve type specifiers, and write the AIN tables *)
 let layout_pass ctx program =
   let libraries =
@@ -64,16 +83,9 @@ let layout_pass ctx program =
   let jafs =
     List.concat_map program ~f:(function Jaf (_, jaf) -> jaf | Hll _ -> [])
   in
-  Declarations.define_classes ctx jafs;
-  AutoAccessor.generate jafs;
-  Layout.layout ctx jafs;
+  define_declarations ctx jafs;
   List.iter libraries ~f:(fun (lib, hll) -> Layout.add_library ctx lib hll);
-  let initializers =
-    List.map (Initializers.generate ctx jafs) ~f:(fun f -> Function f)
-  in
-  let initializers = Declarations.register ctx initializers in
-  Declarations.resolve ctx initializers;
-  Layout.layout ctx initializers;
+  let initializers = generate_initializers ctx jafs in
   (* The global initializer has the last index, and its code comes first. *)
   let global, classes =
     List.partition_tf initializers ~f:(function
@@ -83,11 +95,30 @@ let layout_pass ctx program =
   let null = Function (Initializers.null_function ()) in
   program @ [ Jaf ("", global @ classes @ [ null ]) ]
 
-(* pass 3: Type analysis *)
+(* pass 3: Type analysis. The analysis makes the instances of function
+   templates and method templates, and their bodies can make more instances.
+   The instances are prepared and analyzed until no new instance is made.
+   Returns the program with the instances. The errors of all sources are
+   reported together. *)
 let type_check_pass ctx program =
-  List.iter program ~f:(function
-    | Jaf (_, jaf) -> TypeAnalysis.check_types_exn ctx jaf
-    | Hll _ -> ())
+  let errors =
+    List.concat_map program ~f:(function
+      | Jaf (_, jaf) -> TypeAnalysis.check_types ctx jaf
+      | Hll _ -> [])
+  in
+  let rec check_instances errors instances =
+    match Declarations.take_instances ctx with
+    | [] -> (errors, List.rev instances)
+    | decls ->
+        define_declarations ctx decls;
+        let jaf = decls @ generate_initializers ctx decls in
+        check_instances
+          (errors @ TypeAnalysis.check_types ctx jaf)
+          (Jaf ("", jaf) :: instances)
+  in
+  let errors, instances = check_instances errors [] in
+  if not (List.is_empty errors) then CompileError.raise_list errors;
+  program @ instances
 
 (* pass 4: Constant evaluation and variable allocation. Constant evaluation
    reads expressions of other files, so it runs after the type analysis of
@@ -112,6 +143,6 @@ let codegen_pass ctx program debug_info =
 let compile ctx sources debug_info read_file =
   let program = parse_pass ctx sources read_file in
   let program = layout_pass ctx program in
-  type_check_pass ctx program;
+  let program = type_check_pass ctx program in
   allocation_pass ctx program;
   codegen_pass ctx program debug_info

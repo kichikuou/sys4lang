@@ -667,6 +667,14 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
       in
       ts.ty <- resolve ts.ty
 
+    (* The type arguments of a function template or a method template stay
+       as the source writes them. Type analysis makes the instance from
+       them. *)
+    method! visit_expression e =
+      match e.node with
+      | Generic (e, _) -> self#visit_expression e
+      | _ -> super#visit_expression e
+
     (* A lambda belongs to the class of the enclosing function. *)
     method! visit_fundecl decl =
       (if decl.is_lambda then
@@ -699,6 +707,49 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
    must be registered. *)
 let rec resolve ctx decls =
   (new type_resolve_visitor ctx ~resolve:(resolve ctx))#visit_toplevel decls
+
+(* The function templates or the method templates of [key] in the template
+   table that take [n] type arguments. *)
+let function_templates ctx key n =
+  List.filter (Hashtbl.find_multi ctx.templates.function_templates key)
+    ~f:(fun e -> List.length (entry_fundecl e).type_params = n)
+
+(* The declaration of the instance of the template [entry] for the type
+   arguments [args], without its body. Its types are resolved, and it is not
+   registered. Overload resolution among templates compares these
+   signatures. *)
+let function_instance_signature ctx (entry : function_entry) args loc =
+  let f =
+    Template.instantiate_function
+      { (entry_fundecl entry) with body = None }
+      args loc
+  in
+  resolve ctx [ Function f ];
+  f
+
+(* The instance of the template [entry] for the type arguments [args], as the
+   source writes them. The instance is made, registered, and resolved at its
+   first use, and its declaration is put in the queue of the instances. *)
+let function_instance ctx (entry : function_entry) args loc =
+  let t = entry_fundecl entry in
+  let name =
+    mangled_name { t with name = Template.instance_name t.name args }
+  in
+  match
+    List.find (Hashtbl.find_multi ctx.templates.function_instances name)
+      ~f:(fun (e, _) -> phys_equal e entry)
+  with
+  | Some (_, f) -> f
+  | None ->
+      if Option.is_none t.body then
+        CompileError.raise ("No definition of " ^ template_key t ^ " found") loc;
+      let f = Template.instantiate_function t args loc in
+      register_function ctx f;
+      resolve ctx [ Function f ];
+      Hashtbl.add_multi ctx.templates.function_instances ~key:name
+        ~data:(entry, f);
+      Queue.enqueue ctx.templates.pending [ Function f ];
+      f
 
 (* Takes the declarations of the template instances that are made since the
    last call. *)

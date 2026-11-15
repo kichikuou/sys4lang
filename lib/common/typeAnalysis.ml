@@ -81,6 +81,7 @@ class type_analyze_visitor ctx =
       self#check_readable expr
 
     method private visit_target (expr : expression) =
+      self#make_cast expr;
       (match expr.node with
       | Assign (_, lhs, rhs) ->
           self#visit_target lhs;
@@ -105,8 +106,38 @@ class type_analyze_visitor ctx =
           self#visit_expression a;
           self#visit_operand b
       | ArrayLiteral es -> List.iter es ~f:self#visit_operand
+      | Generic (e, _) -> self#visit_target e
       | _ -> super#visit_expression expr);
       self#type_expression expr
+
+    (* The type that the name [name] means in a cast "T(e)": a class, an
+       interface, an enum, or a numeric type. *)
+    method private cast_target name =
+      match name with
+      | "int" -> Some Int
+      | "float" -> Some Float
+      | "bool" -> Some Bool
+      | _ -> (
+          match
+            (Hashtbl.find ctx.structs name, Hashtbl.find ctx.enums name)
+          with
+          | Some s, _ when s.is_interface -> Some (IFace (name, s.index))
+          | Some s, _ -> Some (Struct (name, s.index))
+          | None, Some e -> Some (EnumType (e.name, e.index))
+          | None, None -> None)
+
+    (* In AIN v12, "T(e)" is a cast if T is the name of a type and not the
+       name of a value. *)
+    method private make_cast (expr : expression) =
+      match expr.node with
+      | Call ({ node = Ident (name, UnresolvedIdent); _ }, [ Some arg ], _)
+        when ctx.version >= 1200 -> (
+          match resolve ctx self#envs name with
+          | UnresolvedName ->
+              Option.iter (self#cast_target name) ~f:(fun t ->
+                  expr.node <- Cast (t, arg))
+          | _ -> ())
+      | _ -> ()
 
     (* A property without a get accessor has no value. *)
     method private check_readable (expr : expression) =
@@ -136,6 +167,7 @@ class type_analyze_visitor ctx =
     method private check_chain_root (root : expression) =
       match root.ty with
       | Ref _ | IFace _ -> ()
+      | _ when is_class_cast root -> ()
       | _ ->
           compile_error "the object of ?. cannot be null" (ASTExpression root)
 
@@ -163,6 +195,10 @@ class type_analyze_visitor ctx =
       | MemberProp p ->
           expr.node <- Member (obj, name, ClassProperty p);
           expr.ty <- property_type p
+      | MemberTemplate key ->
+          (* The type arguments make it a method. *)
+          expr.node <- Member (obj, name, MethodTemplate key);
+          expr.ty <- Void
 
     (* Checks the arguments of a call of the function [name], and returns
        them with the default values of the omitted arguments. If
@@ -235,6 +271,13 @@ class type_analyze_visitor ctx =
       | ResolvedBuiltin builtin ->
           expr.node <- Ident (name, BuiltinFunction builtin);
           expr.ty <- Void
+      | ResolvedEnumValue (e, v) ->
+          expr.node <- Ident (name, EnumValue (e, v));
+          expr.ty <- EnumType (e.name, e.index)
+      | ResolvedTemplate key ->
+          (* The type arguments make it a function. *)
+          expr.node <- Ident (name, TemplateName key);
+          expr.ty <- Void
       | UnresolvedName -> undefined_variable_error name (ASTExpression expr)
 
     method private type_func_addr (expr : expression) name =
@@ -253,7 +296,8 @@ class type_analyze_visitor ctx =
               | Some (MemberVar v) ->
                   expr.node <- MemberAddr (sname, v);
                   expr.ty <- MemberPtr (sname, v.type_spec.ty)
-              | Some (MemberFunctions _ | MemberProp _) | None ->
+              | Some (MemberFunctions _ | MemberProp _ | MemberTemplate _)
+              | None ->
                   undefined_variable_error
                     (sname ^ "::" ^ name)
                     (ASTExpression expr)))
@@ -263,6 +307,7 @@ class type_analyze_visitor ctx =
       match op with
       | UPlus | UMinus ->
           type_check_numeric ctx node e;
+          enum_to_int e;
           expr.ty <- e.ty
       | PreInc | PreDec | PostInc | PostDec ->
           let property =
@@ -292,11 +337,13 @@ class type_analyze_visitor ctx =
           expr.ty <- e.ty
       | LogNot -> (
           type_check ctx node Int e;
+          enum_to_int e;
           match e.ty with
           | Bool when ctx.version >= 1200 -> expr.ty <- Bool
           | _ -> expr.ty <- Int)
       | BitNot ->
           type_check ctx node Int e;
+          enum_to_int e;
           expr.ty <- Int
 
     method private type_binary (expr : expression) op (a : expression)
@@ -320,6 +367,8 @@ class type_analyze_visitor ctx =
           maybe_deref b;
           check Int a;
           check Int b;
+          enum_to_int a;
+          enum_to_int b;
           expr.ty <- a.ty
       | Modulo ->
           maybe_deref a;
@@ -329,8 +378,11 @@ class type_analyze_visitor ctx =
               (* TODO: check type matches format specifier if format string is a literal *)
               match b.ty with
               | Int | Float | Bool | LongInt | String -> ()
+              | EnumType _ -> enum_to_int b
               | _ -> type_error Int (Some b) node)
-          | Int | LongInt -> check Int b
+          | Int | LongInt ->
+              check Int b;
+              enum_to_int b
           | _ -> type_error Int (Some a) node);
           expr.ty <- a.ty
       | Equal | NEqual ->
@@ -357,9 +409,25 @@ class type_analyze_visitor ctx =
           expr.ty <- Int
       | RefEqual | RefNEqual ->
           (match (a.ty, a.node, b.node) with
-          | Option _, _, Null ->
-              (* Tells whether the option has a value. *)
+          | Option _, NullCond _, Null ->
+              (* Tells whether the chain has a value. *)
               ()
+          | Option t, _, Null when is_scalar t ->
+              (* The option is a reference to its value, or NULL. *)
+              a.node <-
+                NullCoalesce
+                  (clone_expr a, make_expr ~ty:(Ref t) ~loc:b.loc Null);
+              a.ty <- Ref t;
+              b.ty <- Ref t
+          | (IFace _ | Option _), _, _ ->
+              (* An interface value refers to an object. *)
+              maybe_deref b;
+              check a.ty b
+          | Struct _, Cast _, _ when is_class_cast a ->
+              (* The cast is NULL if the object is not of the class. *)
+              check_referenceable ctx b node;
+              maybe_deref b;
+              ref_type_check node a.ty b
           | Struct _, _, _ when ctx.version >= 1200 ->
               (* The value of a class is a reference to the object in AIN
                  v12. *)
@@ -385,16 +453,23 @@ class type_analyze_visitor ctx =
       | String, PlusAssign -> check String rhs
       | Delegate dg, (PlusAssign | MinusAssign) ->
           check_delegate_compatible ctx node dg rhs
+      | EnumType _, (PlusAssign | MinusAssign | TimesAssign | DivideAssign) ->
+          (* The operation is on int. *)
+          type_check_numeric ctx node rhs;
+          enum_to_int rhs;
+          convert_numeric node Int rhs
       | _, (PlusAssign | MinusAssign | TimesAssign | DivideAssign) ->
           type_check_numeric ctx node lhs;
           type_check_numeric ctx node rhs;
+          enum_to_int rhs;
           convert_numeric node lhs.ty rhs;
           check lhs.ty rhs
       | ( _,
           ( ModuloAssign | OrAssign | XorAssign | AndAssign | LShiftAssign
           | RShiftAssign ) ) ->
           check Int lhs;
-          check Int rhs
+          check Int rhs;
+          enum_to_int rhs
       | _, CharAssign -> compiler_bug "unexpected CharAssign" (Some node)
 
     (* Checks the assignment to the property [p]. [target] is the member
@@ -453,6 +528,19 @@ class type_analyze_visitor ctx =
       maybe_deref ctx target;
       lhs.ty <- target.ty;
       maybe_deref ctx rhs;
+      (match (op, target) with
+      | EqAssign, { ty = IFace _; _ }
+      | ( EqAssign,
+          {
+            node =
+              Ident
+                ( _,
+                  ( LocalVariable { is_interface_decl = true; _ }
+                  | CapturedVariable (_, { is_interface_decl = true; _ }) ) );
+            _;
+          } ) ->
+          compile_error "Use <- to assign to an interface variable." node
+      | _ -> ());
       match target.node with
       | Member (_, _, ClassProperty p) ->
           self#check_property_assign expr op target p rhs
@@ -499,6 +587,25 @@ class type_analyze_visitor ctx =
           | None ->
               (* TODO: separate error type for this? *)
               undefined_variable_error name node)
+      (* function of an enum *)
+      | _
+        when match obj.ty with
+             | EnumType _ | Ref (EnumType _) -> true
+             | _ -> false -> (
+          maybe_deref ctx obj;
+          let e =
+            match obj.ty with
+            | EnumType (name, _) -> Hashtbl.find_exn ctx.enums name
+            | _ -> compiler_bug "not an enum" (Some node)
+          in
+          match
+            List.find e.functions ~f:(fun f ->
+                String.equal f.name (e.name ^ "@" ^ name))
+          with
+          | Some f ->
+              expr.node <- Member (obj, name, EnumFunction f);
+              expr.ty <- TyFunction (ft_of_fundecl f)
+          | None -> undefined_variable_error (e.name ^ "." ^ name) node)
       (* member variable OR method *)
       | _ -> (
           let struc =
@@ -520,6 +627,10 @@ class type_analyze_visitor ctx =
                 | MemberVar v -> v.is_private
                 | MemberFunctions fs -> (List.hd_exn fs).is_private
                 | MemberProp p -> p.is_private
+                | MemberTemplate key ->
+                    List.exists
+                      (Hashtbl.find_multi ctx.templates.function_templates key)
+                      ~f:(fun e -> (entry_fundecl e).is_private)
               in
               if is_private then access_check ();
               self#set_member expr obj name m
@@ -532,18 +643,39 @@ class type_analyze_visitor ctx =
               (* TODO: separate error type for this? *)
               undefined_variable_error (struc.name ^ "." ^ name) node)
 
-    (* "new C(args)" calls a constructor. *)
+    (* In AIN v12, "new C(args)" calls a constructor that the class
+       declares, with the default values of the omitted arguments. A class
+       that declares no constructor takes no arguments. *)
     method private type_new_call (expr : expression) (e : expression)
         (ts : type_specifier) args =
       let node = ASTExpression expr in
-      if List.is_empty args then (
-        expr.node <- New ts;
-        self#type_new expr ts)
-      else if ctx.version < 1200 then
-        compile_error "new with arguments requires AIN version 12 or later" node
-      else (
-        ignore e;
-        compile_error "new with arguments is not yet supported" node)
+      let constructors name =
+        List.filter (find_functions ctx (name ^ "@0")) ~f:is_constructor
+      in
+      match ts.ty with
+      | Struct (name, _) when ctx.version >= 1200 -> (
+          match constructors name with
+          | [] ->
+              if not (List.is_empty args) then arity_error name 0 args node;
+              expr.node <- New ts;
+              self#type_new expr ts
+          | fs ->
+              let f, s =
+                select_overload name
+                  (List.map fs ~f:(fun f -> (f, signature_of f)))
+                  args node
+              in
+              let args = self#check_arguments expr name s args in
+              e.ty <- Ref ts.ty;
+              expr.node <- Call (e, args, ConstructorCall f);
+              expr.ty <- Ref ts.ty)
+      | _ when List.is_empty args ->
+          expr.node <- New ts;
+          self#type_new expr ts
+      | _ when ctx.version < 1200 ->
+          compile_error "new with arguments requires AIN version 12 or later"
+            node
+      | _ -> type_error (Struct ("", -1)) None node
 
     method private type_new (expr : expression) (ts : type_specifier) =
       let node = ASTExpression expr in
@@ -554,7 +686,69 @@ class type_analyze_visitor ctx =
           expr.ty <- Ref ts.ty
       | _ -> type_error (Struct ("", -1)) None node
 
+    (* The templates of the template reference [e] that take [type_args]. *)
+    method private template_candidates (e : expression) type_args =
+      let key =
+        match e.node with
+        | Ident (_, TemplateName key) | Member (_, _, MethodTemplate key) -> key
+        | _ -> compile_error "not a template" (ASTExpression e)
+      in
+      let n = List.length type_args in
+      match Declarations.function_templates ctx key n with
+      | [] ->
+          compile_error
+            (sprintf "%s has no template with %d type arguments" key n)
+            (ASTExpression e)
+      | entries -> (key, entries)
+
+    (* Makes [expr], the template reference [t] with [type_args], refer to the
+       instance of the template [entry]. *)
+    method private instantiate (expr : expression) (t : expression) entry
+        type_args =
+      let f =
+        Declarations.function_instance ctx entry
+          (List.map type_args ~f:(fun (ts : type_specifier) -> ts.ty))
+          expr.loc
+      in
+      match t.node with
+      | Member (obj, _, _) ->
+          expr.node <- Member (obj, f.name, ClassMethod f);
+          expr.ty <- TyMethod (ft_of_fundecl f)
+      | _ ->
+          let name = mangled_name f in
+          expr.node <- Ident (name, FunctionName name);
+          expr.ty <- TyFunction (ft_of_fundecl f)
+
+    (* A template reference with type arguments is the instance of the
+       template. If several templates take the type arguments, a call selects
+       one of them. *)
+    method private type_generic (expr : expression) (t : expression) type_args =
+      match self#template_candidates t type_args with
+      | _, [ entry ] -> self#instantiate expr t entry type_args
+      | _ -> expr.ty <- Void
+
     method private type_call (expr : expression) (e : expression) args =
+      match e.node with
+      | Generic (t, type_args) ->
+          let key, candidates = self#template_candidates t type_args in
+          let entry, _ =
+            select_overload key
+              (List.map candidates ~f:(fun entry ->
+                   let f =
+                     Declarations.function_instance_signature ctx entry
+                       (List.map type_args ~f:(fun (ts : type_specifier) ->
+                            ts.ty))
+                       e.loc
+                   in
+                   (entry, signature_of f)))
+              args (ASTExpression expr)
+          in
+          self#instantiate e t entry type_args;
+          self#type_call expr e args
+      | _ -> self#type_function_call expr e args
+
+    method private type_function_call (expr : expression) (e : expression) args
+        =
       let node = ASTExpression expr in
       let is_delegate (e : expression) =
         match e.ty with Delegate _ | Ref (Delegate _) -> true | _ -> false
@@ -575,6 +769,18 @@ class type_analyze_visitor ctx =
         | Ident (_, FunctionName name) ->
             let f = select name (find_functions ctx name) in
             set_call f (signature_of f) (FunctionCall f)
+        (* function of an enum, with the value as the first argument *)
+        | Member (obj, _, EnumFunction f) ->
+            let s = signature_of f in
+            let s =
+              {
+                s with
+                params = List.tl_exn s.params;
+                types = List.tl_exn s.types;
+              }
+            in
+            let args, call_type, ty = set_call f s (FunctionCall f) in
+            (Some obj :: args, call_type, ty)
         (* built-in function call *)
         | Ident (_, BuiltinFunction builtin) ->
             let f = Builtin.fundecl_of_builtin ctx builtin Void (Some node) in
@@ -653,8 +859,9 @@ class type_analyze_visitor ctx =
       let rec check_links (e : expression) =
         match e.node with
         | Call (callee, _, call_type) ->
-            (match call_type with
-            | BuiltinCall _ | DelegateCall _ | FuncTypeCall _ ->
+            (match (call_type, callee.node) with
+            | (BuiltinCall _ | DelegateCall _ | FuncTypeCall _), _
+            | _, Member (_, _, EnumFunction _) ->
                 let name =
                   match callee.node with
                   | Member (_, name, _) -> name
@@ -677,6 +884,7 @@ class type_analyze_visitor ctx =
       let node = ASTExpression expr in
       (match a.ty with
       | Ref _ | IFace _ | Option _ -> ()
+      | _ when is_class_cast a -> ()
       | _ ->
           compile_error "the left operand of ?? cannot be null"
             (ASTExpression a));
@@ -728,7 +936,8 @@ class type_analyze_visitor ctx =
           | Ref _, _ -> maybe_deref ctx con
           | _, Ref _ -> maybe_deref ctx alt
           | _, _ -> ());
-          (* A method becomes a delegate. *)
+          (* A method becomes a delegate. NULL in a branch has the type of a
+             method in the other branch. *)
           match (con.ty, alt.ty) with
           | TyMethod _, Delegate dg ->
               check_delegate_compatible ctx node dg con;
@@ -736,6 +945,12 @@ class type_analyze_visitor ctx =
           | Delegate dg, TyMethod _ ->
               check_delegate_compatible ctx node dg alt;
               expr.ty <- con.ty
+          | (TyMethod _ as t), NullType ->
+              alt.ty <- t;
+              expr.ty <- t
+          | NullType, (TyMethod _ as t) ->
+              con.ty <- t;
+              expr.ty <- t
           | t, _ ->
               type_check ctx node t alt;
               expr.ty <- t)
@@ -771,7 +986,12 @@ class type_analyze_visitor ctx =
       | Ternary (test, con, alt) -> self#type_ternary expr test con alt
       | Cast (t, e) ->
           maybe_deref ctx e;
-          if not (type_castable t e.ty) then type_error t (Some e) node;
+          (match (t, e.ty) with
+          | (Struct _ | IFace _), IFace _ ->
+              (* The value is NULL if the object is not of the type. *)
+              ()
+          | IFace (_, i), Struct (name, _) when implements ctx name i -> ()
+          | _ -> if not (type_castable t e.ty) then type_error t (Some e) node);
           expr.ty <- t
       | Subscript (obj, i) -> (
           maybe_deref ctx obj;
@@ -805,8 +1025,8 @@ class type_analyze_visitor ctx =
           | [] -> compiler_bug "chain root outside of a chain" (Some node))
       | NullCoalesce (a, b) -> self#type_null_coalesce expr a b
       | ArrayLiteral es -> self#type_array_literal expr es
-      | Generic _ | CondDecl _ ->
-          compile_error "this expression is not yet supported" node
+      | Generic (t, type_args) -> self#type_generic expr t type_args
+      | CondDecl _ -> expr.ty <- Bool
 
     (* An array value is not an expression statement, except for the value of
        a call and of an assignment in AIN v11+, and for an array literal in
@@ -924,6 +1144,9 @@ class type_analyze_visitor ctx =
       List.iter var.array_dim ~f:(fun e -> type_check ctx node Int e);
       (* Check initval matches declared type *)
       match (var.initval, var.type_spec.ty) with
+      | _ when var.is_interface_decl -> self#check_interface_decl var
+      | Some expr, Struct _ when is_class_cast expr ->
+          compile_error "A class variable cannot hold an interface value." node
       | Some expr, Ref (Array _ as ty) when is_array_literal expr ->
           check_array_literal ctx node ty expr
       | Some expr, Ref ty ->
@@ -936,11 +1159,57 @@ class type_analyze_visitor ctx =
           | LocalVar -> Declarations.check_default_constructor ctx var
           | Parameter | GlobalVar | ClassVar -> ())
 
+    (* The variable of "interface x = T(e)" has the type T, which is a class
+       or an interface. Its initializer casts an interface value to T. *)
+    method private check_interface_decl (var : variable) =
+      let node = ASTVariable var in
+      (match var.type_spec.ty with
+      | Struct _ | IFace _ -> ()
+      | _ -> compile_error "not a class or an interface" node);
+      match var.initval with
+      | Some { node = Cast (t, { ty = IFace _; _ }); _ }
+        when jaf_type_equal t var.type_spec.ty ->
+          ()
+      | _ ->
+          compile_error
+            "Initializer must cast an interface to the variable type" node
+
+    (* The initializer of a member variable in its declaration is checked in
+       the environment of a method of the class. *)
+    method private visit_member_variable (v : variable) =
+      match
+        ( v.initval,
+          Option.bind current_struct_name ~f:(Hashtbl.find ctx.structs) )
+      with
+      | Some _, Some s ->
+          let f =
+            {
+              (Declarations.generated_declaration v.location "<initializer>"
+                 Void [])
+              with
+              body = Some [];
+              class_name = Some s.name;
+              class_index = Some s.index;
+            }
+          in
+          Stack.push env_stack (new environment (Some f));
+          Exn.protect
+            ~f:(fun () -> self#visit_variable v)
+            ~finally:(fun () -> ignore (Stack.pop_exn env_stack : environment))
+      | _ -> self#visit_variable v
+
+    method! visit_struct_declaration d =
+      match d with
+      | MemberDecl ds ->
+          self#visit_type_specifier ds.typespec;
+          List.iter ds.vars ~f:self#visit_member_variable
+      | _ -> super#visit_struct_declaration d
+
     (* In a hook of an auto-implemented property or event, the name of the
        property is its backing field. *)
     method! visit_property p =
       self#visit_type_specifier p.type_spec;
-      Option.iter p.backing_field ~f:self#visit_variable;
+      Option.iter p.backing_field ~f:self#visit_member_variable;
       List.iter p.accessors ~f:(fun a ->
           let outer = hook_property in
           if Declarations.is_hook a then hook_property <- Some p;

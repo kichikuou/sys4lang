@@ -95,6 +95,10 @@ class const_eval_visitor ctx =
       | ConstString _ -> ()
       | Ident (_, (LocalVariable v | GlobalVariable v | GlobalConstant v)) ->
           self#eval_variable expr v
+      | Ident (_, EnumValue (e, name)) when in_const_ctx ->
+          (* The value of an enum is an integer constant of the enum type. *)
+          expr.node <-
+            ConstInt (List.Assoc.find_exn e.values name ~equal:String.equal)
       | Ident _ -> ()
       | FuncAddr _ -> ()
       | MemberAddr _ -> ()
@@ -169,6 +173,10 @@ class const_eval_visitor ctx =
           | _ -> ())
       | Cast (t, e) -> (
           match t with
+          | EnumType _ when in_const_ctx -> (
+              match e.node with
+              | ConstInt i -> expr.node <- ConstInt i
+              | _ -> ())
           | Int -> (
               match e.node with
               | ConstInt _ -> const_replace expr e.node

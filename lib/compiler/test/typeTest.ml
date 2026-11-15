@@ -1726,3 +1726,308 @@ let%expect_test "conversions without instructions" =
        12 |       r = new C;
                       ^^^^^
     |}]
+
+let%expect_test "interface values" =
+  v12_test
+    {|
+    interface I { int Area(); };
+    interface J { int Size(); };
+    class C implements I { public: int w; int Area() { return w; } };
+    class D { public: int n; };
+    class M { public: I m; I P { get; set; } };
+    I Self(ref C c) { return c; }
+    void g(ref M mm, ref C c) {
+      mm?.m <- c;
+      mm?.P <- c;
+      mm.P = c;
+      mm?.m = c;
+    }
+    void f(I i, ref C c, D d, array<I> list) {
+      I a = c;
+      I b = NULL;
+      a <- c;
+      a <- i;
+      list[0] <- c;
+      int n = i.Area();
+      bool same = a === i;
+      a = i;
+      list[0] = c;
+      I e = d;
+      a <- d;
+      same = a == i;
+      C x = C(i);
+      ref C y = C(i);
+      J j = J(i);
+      I k = I(c);
+      D z = D(c);
+      interface r = C(i);
+      r.w = 1;
+      r <- c;
+      r = c;
+      interface t = I(c);
+      interface u = J(i);
+      if (interface v = C(i)) { v.w = 2; }
+      if (C(i) !== NULL) {}
+      C(i)?.w = 3;
+    }
+  |};
+  [%expect
+    {|
+    -:11:7-15: Use <- to assign to an interface variable.
+       11 |       mm.P = c;
+                  ^^^^^^^^
+    -:12:7-16: Use <- to assign to an interface variable.
+       12 |       mm?.m = c;
+                  ^^^^^^^^^
+    -:22:7-12: Use <- to assign to an interface variable.
+       22 |       a = i;
+                  ^^^^^
+    -:23:7-18: Use <- to assign to an interface variable.
+       23 |       list[0] = c;
+                  ^^^^^^^^^^^
+    -:24:13-14: Type error: expected I; got D
+       24 |       I e = d;
+                        ^
+    -:25:12-13: Type error: expected I; got D
+       25 |       a <- d;
+                       ^
+    -:26:14-15: Type error: expected int; got I
+       26 |       same = a == i;
+                         ^
+    -:27:9-17: A class variable cannot hold an interface value.
+       27 |       C x = C(i);
+                    ^^^^^^^^
+    -:31:15-16: Type error: expected D; got C
+       31 |       D z = D(c);
+                          ^
+    -:35:7-12: Use <- to assign to an interface variable.
+       35 |       r = c;
+                  ^^^^^
+    -:36:17-25: Initializer must cast an interface to the variable type
+       36 |       interface t = I(c);
+                            ^^^^^^^^
+    |}]
+
+let%expect_test "enum values" =
+  v12_test
+    {|
+    enum Color { Red, Green, Blue };
+    const int FIRST = Color::Red;
+    void Put(int n) {}
+    void Put(Color c) {}
+    void f(int n, float x, ref Color rc) {
+      Color c = Color::Green;
+      c = n;
+      c = x;
+      c++;
+      c += 1;
+      int m = c + 1;
+      m = c % 2;
+      m = n % c;
+      string s = "%d" % c;
+      s = c.String();
+      s = c.NoSuch();
+      Color d = Color(n);
+      Put(Color(1));
+      Put(Color::Red);
+      d = Color::Parse("Red") ?? Color::Red;
+      bool none = Color::Parse(1) === NULL;
+      d = Color::Parse(n);
+      array<Color> all = Color::GetList();
+      Color e = Red;
+      switch (c) { case Color::Blue: break; }
+    }
+  |};
+  [%expect
+    {|
+    -:9:11-12: Type error: expected Color; got float
+        9 |       c = x;
+                      ^
+    -:13:11-12: Type error: expected int; got Color
+       13 |       m = c % 2;
+                      ^
+    -:17:11-19: Undefined variable: Color.NoSuch
+       17 |       s = c.NoSuch();
+                      ^^^^^^^^
+    -:23:11-26: Type error: expected int; got option<Color>
+       23 |       d = Color::Parse(n);
+                      ^^^^^^^^^^^^^^^
+    -:25:17-20: Undefined variable: Red
+       25 |       Color e = Red;
+                            ^^^
+    |}]
+
+let%expect_test "enum functions in a chain" =
+  v12_test
+    {|
+    enum Color { Red };
+    struct S { Color color; };
+    string f(ref S r) { return r?.color.String() ?? ""; }
+  |};
+  [%expect
+    {|
+    -:4:32-49: String cannot be called in a ?. chain
+        4 |     string f(ref S r) { return r?.color.String() ?? ""; }
+                                           ^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "static methods" =
+  v12_test
+    {|
+    class C {
+    public:
+      static int Twice(int n) { return n * 2; }
+      static int Peek(ref C c) { return c.m_secret; }
+      static int Get() { return m_secret; }
+      static int Self() { this; return 0; }
+      int Call() { return C::Twice(1) + Twice(2); }
+    private:
+      int m_secret;
+    };
+    void f(ref C c) {
+      int n = C::Twice(1);
+      n = c.Twice(1);
+      n = c.m_secret;
+    }
+  |};
+  [%expect
+    {|
+    -:6:33-41: Undefined variable: m_secret
+        6 |       static int Get() { return m_secret; }
+                                            ^^^^^^^^
+    -:7:27-31: Undefined variable: this
+        7 |       static int Self() { this; return 0; }
+                                      ^^^^
+    -:8:41-46: Undefined variable: Twice
+        8 |       int Call() { return C::Twice(1) + Twice(2); }
+                                                    ^^^^^
+    -:14:11-18: Undefined variable: C.Twice
+       14 |       n = c.Twice(1);
+                      ^^^^^^^
+    -:15:11-21: C::m_secret is not public
+       15 |       n = c.m_secret;
+                      ^^^^^^^^^^
+    |}]
+
+let%expect_test "constructor calls" =
+  v12_test
+    {|
+    class Size {
+    public:
+      Size();
+      Size(int w, int h);
+      int m_w;
+    };
+    Size::Size() {}
+    Size::Size(int w, int h) { m_w = w; }
+    class Opt { public: Opt(int x = 1) {} };
+    class Plain { public: int n; };
+    void f() {
+      ref Size a = new Size(1, 2);
+      ref Size b = new Size;
+      ref Size c = new Size("x");
+      ref Opt d = new Opt();
+      ref Opt e = new Opt;
+      ref Plain p = new Plain();
+      ref Plain q = new Plain(1);
+      Size s = new Size(3, 4);
+    }
+  |};
+  [%expect
+    {|
+    -:15:20-33: No matching overload of Size
+       15 |       ref Size c = new Size("x");
+                               ^^^^^^^^^^^^^
+    -:17:19-26: Opt has no constructor without parameters
+       17 |       ref Opt e = new Opt;
+                              ^^^^^^^
+    -:19:21-33: Wrong number of arguments to function Plain (expected 0; got 1)
+       19 |       ref Plain q = new Plain(1);
+                                ^^^^^^^^^^^^
+    |}]
+
+let%expect_test "function templates" =
+  v12_test
+    {|
+    T Id<T>(T x) { return x; }
+    T Max<T>(T a, T b) { return a; }
+    T Max<T>(T a, T b, T c) { return a; }
+    T Broken<T>(T x) { return x.NoSuchMethod(); }
+    T Unused<T>(T x) { return x.NoSuchMethod(); }
+    void g() {}
+    class R {
+    public:
+      void Set<T>(T value);
+      T Get<T>(T x) { return x; }
+      static T Default<T>();
+      void Use() { Set<int>(1); }
+    };
+    void R::Set<T>(T value) {}
+    T R::Default<T>() { T x; return x; }
+    void f(ref R r) {
+      int n = Id<int>(1);
+      string s = Id<string>("a");
+      n = Max<int>(1, 2);
+      n = Max<int>(1, 2, 3);
+      r.Set<string>("a");
+      n = r.Get<int>(2);
+      n = R::Default<int>();
+      n = Id(1);
+      Id<int, int>(1);
+      g<int>();
+      Max<int>("a", "b");
+      n = r.Default<int>();
+      Broken<int>(1);
+    }
+  |};
+  [%expect
+    {|
+    -:25:11-13: Type error: expected unknown_functype; got void
+       25 |       n = Id(1);
+                      ^^
+    -:26:7-19: Id has no template with 2 type arguments
+       26 |       Id<int, int>(1);
+                  ^^^^^^^^^^^^
+    -:27:7-13: not a template
+       27 |       g<int>();
+                  ^^^^^^
+    -:28:7-25: No matching overload of Max
+       28 |       Max<int>("a", "b");
+                  ^^^^^^^^^^^^^^^^^^
+    -:29:11-21: Undefined variable: R.Default
+       29 |       n = r.Default<int>();
+                      ^^^^^^^^^^
+    -:5:31-45: Undefined variable: NoSuchMethod
+        5 |     T Broken<T>(T x) { return x.NoSuchMethod(); }
+                                          ^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "NULL" =
+  v12_test
+    {|
+    interface I { int Area(); };
+    struct S { int n; };
+    enum Color { Red };
+    void f(ref S r, I i) {
+      S a = NULL;
+      ref S b = NULL;
+      I j = NULL;
+      j <- NULL;
+      bool none = Color::Parse(0) === NULL;
+      none = i === NULL;
+      none = NULL === i;
+      Color c = Color::Parse(0) ?? NULL;
+    }
+  |};
+  [%expect
+    {|
+    -:6:13-17: Type error: expected S; got null
+        6 |       S a = NULL;
+                        ^^^^
+    -:12:14-24: Not an lvalue: NULL
+       12 |       none = NULL === i;
+                         ^^^^^^^^^^
+    -:13:36-40: the default value of an option cannot be NULL
+       13 |       Color c = Color::Parse(0) ?? NULL;
+                                               ^^^^
+    |}]

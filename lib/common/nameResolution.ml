@@ -23,6 +23,8 @@ type resolved_member =
   | MemberVar of variable
   | MemberFunctions of fundecl list (* the overloads; not empty *)
   | MemberProp of property
+  (* The key of the method templates in the template table. *)
+  | MemberTemplate of string
 
 type resolved_name =
   | ResolvedLocal of variable
@@ -34,10 +36,22 @@ type resolved_name =
   | ResolvedLibrary of library
   | ResolvedSystem
   | ResolvedBuiltin of Bytecode.builtin
+  | ResolvedEnumValue of jaf_enum * string
+  (* The key of function templates in the template table. *)
+  | ResolvedTemplate of string
   | UnresolvedName
 
-(* The member [name] of the class [s]. A static method is not a member of an
-   object. *)
+(* True if the templates of [key] in the template table are static methods
+   or functions, which are named without an object. *)
+let is_static_template ctx key =
+  match Hashtbl.find_multi ctx.templates.function_templates key with
+  | e :: _ ->
+      let f = entry_fundecl e in
+      f.is_static || Option.is_none f.class_name
+  | [] -> false
+
+(* The member [name] of the class [s]. A static method and a static method
+   template are not members of an object. *)
 let find_member ctx (s : jaf_struct) name =
   match Hashtbl.find s.members name with
   | Some (MemberVariable v) -> Some (MemberVar v)
@@ -46,8 +60,22 @@ let find_member ctx (s : jaf_struct) name =
       | [] -> None
       | fs -> Some (MemberFunctions fs))
   | Some (MemberProperty p) -> Some (MemberProp p)
-  | Some (MemberStaticMethod | MemberMethodTemplate _) | None -> None
+  | Some (MemberMethodTemplate key) ->
+      if is_static_template ctx key then None else Some (MemberTemplate key)
+  | Some MemberStaticMethod | None -> None
 
+(* The value [E::V] of an enum. *)
+let find_enum_value ctx name =
+  match Util.parse_qualified_name name with
+  | Some enum_name, value_name ->
+      Option.bind (Hashtbl.find ctx.enums enum_name) ~f:(fun (e : jaf_enum) ->
+          if List.Assoc.mem e.values value_name ~equal:String.equal then Some e
+          else None)
+      |> Option.map ~f:(fun e -> (e, value_name))
+  | None, _ -> None
+
+(* A name outside of the functions: a global, a function, a library, the
+   value of an enum, or a function template, in this order. *)
 let resolve_global ctx name =
   match Hashtbl.find ctx.globals name with
   | Some g -> ResolvedGlobal g
@@ -57,7 +85,12 @@ let resolve_global ctx name =
       | None -> (
           match Hashtbl.find ctx.libraries name with
           | Some l -> ResolvedLibrary l
-          | None -> UnresolvedName))
+          | None -> (
+              match find_enum_value ctx name with
+              | Some (e, v) -> ResolvedEnumValue (e, v)
+              | None ->
+                  if is_static_template ctx name then ResolvedTemplate name
+                  else UnresolvedName)))
 
 (* The variable [name] of a function that encloses the lambda of the
    environment [env]. [outer] are the environments of the enclosing functions,
