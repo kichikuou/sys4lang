@@ -1742,3 +1742,35 @@ let args_of_opcode major_version op =
   | DG_STR_TO_METHOD when major_version >= 9 -> [ Delegate ]
   | CALLMETHOD when major_version >= 11 -> [ Int ]
   | _ -> args_of_opcode_v8 op
+
+(* True if the VM of AIN v12 executes the instruction. *)
+let is_v12_instruction = function
+  | PUSH | POP | REF | REFREF | PUSHGLOBALPAGE | PUSHLOCALPAGE | INV | NOT
+  | COMPL | ADD | SUB | MUL | DIV | MOD | AND | OR | XOR | LSHIFT | RSHIFT | LT
+  | GT | LTE | GTE | NOTE | EQUALE | ASSIGN | PLUSA | MINUSA | MULA | DIVA
+  | MODA | ANDA | ORA | XORA | LSHIFTA | RSHIFTA | F_ASSIGN | F_PLUSA | F_MINUSA
+  | F_MULA | F_DIVA | DUP2 | DUP_X2 | JUMP | IFZ | IFNZ | RETURN | CALLFUNC
+  | INC | DEC | FTOI | ITOF | F_INV | F_ADD | F_SUB | F_MUL | F_DIV | F_LT
+  | F_GT | F_LTE | F_GTE | F_NOTE | F_EQUALE | F_PUSH | S_PUSH | S_ADD
+  | S_ASSIGN | S_NOTE | S_EQUALE | SR_ASSIGN | C_REF | C_ASSIGN | MSG | CALLHLL
+  | PUSHSTRUCTPAGE | CALLMETHOD | SWITCH | STRSWITCH | FUNC | EOF | SWAP
+  | R_ASSIGN | ASSERT | S_LT | S_GT | S_LTE | S_GTE | NEW | DELETE | A_REF | DUP
+  | DUP_U2 | SP_INC | ENDFUNC | R_EQUALE | R_NOTE | ITOB | S_MOD | S_PLUSA2
+  | OBJSWAP | DG_CALL | DG_ASSIGN | DG_PLUSA | DG_NEW_FROM_METHOD | DG_MINUSA
+  | DG_CALLBEGIN | DG_NEW | DG_STR_TO_METHOD | X_GETENV | X_SET | X_ICAST ->
+      true
+  | _ -> false
+
+(* True if the VM of the AIN version [major_version] executes the
+   instruction. The VM of AIN v11 has seven instructions that the VM of v12
+   does not have. Before v11, the VM has all the instructions that sys4c
+   emits. *)
+let vm_executes major_version op =
+  if major_version >= 12 then is_v12_instruction op
+  else if major_version = 11 then
+    match op with
+    | CHECKUDO | SP_DEC | SH_LOCALCREATE | SH_LOCALDELETE | DG_NUMOF | DG_EXIST
+    | DG_CLEAR ->
+        true
+    | op -> is_v12_instruction op
+  else true

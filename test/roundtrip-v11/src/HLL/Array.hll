@@ -1,0 +1,2 @@
+void Alloc(ref array<hll_param> self, int Numof, int Numof2, int Numof3, int Numof4);
+void Free(ref array<hll_param> self);

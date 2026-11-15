@@ -70,8 +70,13 @@ class virtual code_writer ctx debug_info =
     (** Emit the code to delete a variable at the end of its scope. *)
     method virtual compile_delete_var : variable -> unit
 
+    (* The source location of the code being written. *)
+    val mutable current_location = dummy_location
+
     (** Record the source location of the code that follows. *)
-    method mark_location loc = DebugInfo.add_loc debug_info current_address loc
+    method mark_location loc =
+      current_location <- loc;
+      DebugInfo.add_loc debug_info current_address loc
 
     (** Record the current address as an ain v1 scenario label. *)
     method add_scenario_label name =
@@ -84,8 +89,9 @@ class virtual code_writer ctx debug_info =
         scope ends. *)
     method start_scope = Stack.push scopes { vars = [] }
 
-    (** End a scope. Deletes variable created within the scope. *)
-    method end_scope =
+    (** End a scope. Deletes variable created within the scope, unless [release]
+        is false. *)
+    method end_scope ?(release = true) () =
       let scope = Stack.pop_exn scopes in
       (* delete scope-local variables *)
       (* NOTE: Variables are deleted automatically by the VM upon function
@@ -93,8 +99,8 @@ class virtual code_writer ctx debug_info =
                called at the correct time; hence function-scoped variables need
                not be deleted here. *)
       match Stack.top scopes with
-      | None -> ()
-      | Some _ -> List.iter scope.vars ~f:self#compile_delete_var
+      | Some _ when release -> List.iter scope.vars ~f:self#compile_delete_var
+      | _ -> ()
 
     (** Add a variable to the current scope. *)
     method scope_add_var v =
@@ -152,7 +158,7 @@ class virtual code_writer ctx debug_info =
     method start_switch ty node =
       let op, case_type =
         match ty with
-        | Jaf.Bool | Int | LongInt -> (SWITCH, Ain.Switch.IntCase)
+        | Jaf.Bool | Int | LongInt | EnumType _ -> (SWITCH, Ain.Switch.IntCase)
         | String -> (STRSWITCH, Ain.Switch.StringCase)
         | _ -> compiler_bug "invalid switch type" (Some node)
       in
@@ -251,12 +257,24 @@ class virtual code_writer ctx debug_info =
       in
       crc_state <- Crc32.feed_string crc_state name
 
+    (* An instruction that the VM does not execute is an error of the source
+       that needs it. *)
+    method private check_instruction op =
+      let version = Ain.version ctx.ain in
+      if not (vm_executes version op) then
+        CompileError.raise
+          (Printf.sprintf "%s is not supported in AIN v%d" (string_of_opcode op)
+             version)
+          current_location
+
     method write_instruction0 op =
+      self#check_instruction op;
       CBuffer.write_int16 buffer (int_of_opcode op);
       self#crc_push_word (int_of_opcode op);
       current_address <- current_address + 2
 
     method write_instruction1 op arg0 =
+      self#check_instruction op;
       match op with
       | SH_STRUCTREF when Ain.version_lt ctx.ain (1, 0) ->
           (* ain v0 encodes SH_STRUCTREF as 0x62 (which is EOF from v1 on). *)
@@ -274,12 +292,14 @@ class virtual code_writer ctx debug_info =
           current_address <- current_address + 6
 
     method write_instruction1_float op arg0 =
+      self#check_instruction op;
       CBuffer.write_int16 buffer (int_of_opcode op);
       self#crc_push_word (int_of_opcode op);
       CBuffer.write_float buffer arg0;
       current_address <- current_address + 6
 
     method write_instruction2 op arg0 arg1 =
+      self#check_instruction op;
       CBuffer.write_int16 buffer (int_of_opcode op);
       self#crc_push_word (int_of_opcode op);
       CBuffer.write_int32 buffer arg0;
@@ -287,6 +307,7 @@ class virtual code_writer ctx debug_info =
       current_address <- current_address + 10
 
     method write_instruction3 op arg0 arg1 arg2 =
+      self#check_instruction op;
       CBuffer.write_int16 buffer (int_of_opcode op);
       self#crc_push_word (int_of_opcode op);
       CBuffer.write_int32 buffer arg0;

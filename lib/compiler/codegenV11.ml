@@ -1,0 +1,1073 @@
+(* Copyright (C) 2026 kichikuou <KichikuouChrome@gmail.com>
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, see <http://gnu.org/licenses/>.
+ *)
+
+(* The code generator of AIN v11 and v12.
+
+   An expression is compiled in one of four ways, by what its consumer
+   needs:
+
+   - value: the value. An object is borrowed or owned (Ownership).
+   - lvalue: an object without a copy, or the location of a scalar.
+   - location: the page and the slot of a variable, a member, or an element.
+   - owned value: the value, with a copy of a borrowed object.
+
+   A temporary variable (DummyRef) holds a new object or a reference that a
+   consumer takes as a reference. The temporaries are released at the end of
+   the full expression. *)
+
+open Common
+open Base
+open Jaf
+open Bytecode
+open CompileError
+
+let var_index (v : variable) = Option.value_exn v.index
+let fun_index (f : fundecl) = Option.value_exn f.index
+
+(* The number of slots of the parameters of [f]. *)
+let param_slots (f : fundecl) = List.sum (module Int) f.params ~f:variable_slots
+
+(* A value of two words: the location of a scalar, or an interface value. *)
+let is_two_word_type = function IFace _ -> true | t -> is_ref_scalar t
+
+(* The type of the value that a slot of the type [t] refers to. The slot holds
+   the location of that value if [indirect] is true. *)
+let referent t =
+  match t with
+  | VarRef t -> (t, true)
+  | Ref t when is_scalar t -> (t, true)
+  | t -> (t, false)
+
+let element_type (t : jaf_type) =
+  match t with
+  | Array t | Ref (Array t) -> t
+  | String | Ref String -> Jaf.Int
+  | _ -> compiler_bug ("subscript of " ^ jaf_type_to_string t) None
+
+let not_yet_supported what node =
+  compile_error (what ^ " is not yet supported in AIN v11 and later") node
+
+class jaf_compiler ctx debug_info =
+  object (self)
+    inherit CodeWriter.code_writer ctx debug_info
+    val is_v12 = ctx.version >= 1200
+
+    (* The temporary variables that hold objects in the current full
+       expression, newest first. *)
+    val mutable temporaries : variable list = []
+
+    (* --- variables --- *)
+
+    method private local_ref i =
+      self#write_instruction0 PUSHLOCALPAGE;
+      self#write_instruction1 PUSH i
+
+    method private global_ref i =
+      self#write_instruction0 PUSHGLOBALPAGE;
+      self#write_instruction1 PUSH i
+
+    (* Releases the object of a local variable, and makes the variable
+       NULL. *)
+    method private local_delete i =
+      if is_v12 then (
+        self#local_ref i;
+        self#write_instruction0 DUP2;
+        self#write_instruction0 REF;
+        self#write_instruction0 DELETE;
+        self#write_instruction1 PUSH (-1);
+        self#write_instruction0 ASSIGN;
+        self#write_instruction0 POP)
+      else self#write_instruction1 SH_LOCALDELETE i
+
+    (* Makes a new object of the struct [s] in a local variable. *)
+    method private local_create i s =
+      if is_v12 then (
+        self#local_ref i;
+        self#write_instruction0 DUP2;
+        self#write_instruction0 REF;
+        self#write_instruction0 DELETE;
+        self#write_instruction0 DUP2;
+        self#write_instruction2 NEW s (-1);
+        self#write_instruction0 ASSIGN;
+        self#write_instruction0 POP;
+        self#write_instruction0 POP;
+        self#write_instruction0 POP)
+      else (
+        self#write_instruction1 SH_LOCALDELETE i;
+        self#write_instruction2 SH_LOCALCREATE i s)
+
+    (* Releases the object of a local variable before the variable takes a
+       new object. *)
+    method private local_release i =
+      self#local_ref i;
+      self#write_instruction0 REF;
+      self#write_instruction0 (if is_v12 then DELETE else CHECKUDO)
+
+    method compile_delete_var (v : variable) =
+      match v.type_spec.ty with
+      | Array t ->
+          self#local_ref (var_index v);
+          self#write_instruction0 REF;
+          self#compile_array_call "Free" t
+      | Ref _ | Struct _ | IFace _ -> self#local_delete (var_index v)
+      | _ -> ()
+
+    method private release_temporaries =
+      List.iter temporaries ~f:(fun v -> self#local_delete (var_index v));
+      temporaries <- []
+
+    (* --- HLL Array --- *)
+
+    (* The functions of Array that the code calls, with the number of their
+       arguments including self. *)
+    method private array_function name =
+      let nr_args =
+        match name with
+        | "Free" | "Numof" -> 1
+        | "PushBack" -> 2
+        | "Alloc" -> 5
+        | _ -> compiler_bug ("Array." ^ name) None
+      in
+      let not_found () =
+        compile_error
+          (Printf.sprintf "Array.%s with %d arguments is not found" name nr_args)
+          (ASTType { ty = Void; location = current_location })
+      in
+      match Hashtbl.find ctx.libraries "Array" with
+      | None -> not_found ()
+      | Some lib -> (
+          match
+            List.find (Hashtbl.find_multi lib.functions name) ~f:(fun f ->
+                List.length f.params = nr_args)
+          with
+          | Some f -> (Option.value_exn lib.index, fun_index f)
+          | None -> not_found ())
+
+    (* Calls a function of Array for an array with elements of the type [t].
+       The arguments are on the stack. *)
+    method private compile_array_call name t =
+      let lib, f = self#array_function name in
+      self#write_instruction3 CALLHLL lib f
+        (Ain.Type.int_of_data_type (Ain.version ctx.ain) (jaf_to_ain_type t))
+
+    (* --- locations --- *)
+
+    (* The type of the slot of a variable, a member, or an element. *)
+    method private slot_type (e : expression) =
+      match e.node with
+      | Ident (_, (LocalVariable v | GlobalVariable v | CapturedVariable (_, v)))
+      | Member (_, _, ClassVariable v) ->
+          if v.is_interface_decl then
+            not_yet_supported "interface variable" (ASTExpression e);
+          v.type_spec.ty
+      | Subscript (a, _) -> element_type a.ty
+      | _ -> compiler_bug "not a variable" (Some (ASTExpression e))
+
+    (** location: the page and the slot. *)
+    method compile_location (e : expression) =
+      match e.node with
+      | Ident (_, LocalVariable v) -> self#local_ref (var_index v)
+      | Ident (_, GlobalVariable v) -> self#global_ref (var_index v)
+      | Member (obj, _, ClassVariable v) ->
+          self#compile_lvalue obj;
+          self#write_instruction1 PUSH (var_index v)
+      | Subscript (a, i) -> (
+          self#compile_lvalue a;
+          self#compile_value i;
+          match element_type a.ty with
+          | IFace _ -> not_yet_supported "interface" (ASTExpression e)
+          | _ -> ())
+      | Ident (_, CapturedVariable _) ->
+          not_yet_supported "lambda" (ASTExpression e)
+      | _ -> compiler_bug "not a variable" (Some (ASTExpression e))
+
+    method private compile_variable_lvalue (e : expression) =
+      let t, indirect = referent (self#slot_type e) in
+      self#compile_location e;
+      if indirect then self#write_instruction0 REFREF;
+      if Ownership.holds_object t then self#write_instruction0 REF
+
+    method private compile_variable_value (e : expression) =
+      let t, indirect = referent (self#slot_type e) in
+      self#compile_location e;
+      if indirect then self#write_instruction0 REFREF;
+      match t with
+      | IFace _ -> self#write_instruction0 REFREF
+      | _ -> self#write_instruction0 REF
+
+    (* --- the four ways of compiling an expression --- *)
+
+    (** lvalue: an object without a copy, or the location of a scalar. A new
+        object is the value of its expression. *)
+    method compile_lvalue (e : expression) =
+      match e.node with
+      | Ident (_, (LocalVariable _ | GlobalVariable _ | CapturedVariable _))
+      | Member (_, _, ClassVariable _)
+      | Subscript _ ->
+          self#compile_variable_lvalue e
+      | This -> self#write_instruction0 PUSHSTRUCTPAGE
+      | Null ->
+          self#write_instruction1 PUSH (-1);
+          if is_two_word_type e.ty then self#write_instruction1 PUSH 0
+      | DummyRef (v, a) -> self#compile_temporary v a
+      | RvalueRef a -> self#compile_lvalue a
+      | Ternary (c, a, b) -> self#compile_branches c a b ~f:self#compile_lvalue
+      | Seq (a, b) ->
+          self#compile_value a;
+          self#compile_discard a;
+          self#compile_lvalue b
+      | _ -> self#compile_value e
+
+    (** owned value: the value, with a copy of a borrowed object. *)
+    method compile_owned (e : expression) =
+      self#compile_value e;
+      if Ownership.holds_object e.ty && Ownership.is_borrowed e then
+        self#write_instruction0 A_REF
+
+    (** value: the value of the expression. *)
+    method compile_value (e : expression) =
+      let node = ASTExpression e in
+      match e.node with
+      | ConstInt i -> self#write_instruction1 PUSH i
+      | ConstFloat f -> self#write_instruction1_float F_PUSH f
+      | ConstChar s -> (
+          match Sjis.char_code s with
+          | Some c -> self#write_instruction1 PUSH c
+          | None -> compile_error "Invalid character constant" node)
+      | ConstString s -> self#write_instruction1 S_PUSH (self#add_string s)
+      | Ident (_, (LocalVariable _ | GlobalVariable _ | CapturedVariable _))
+      | Member (_, _, ClassVariable _) ->
+          self#compile_variable_value e
+      | Subscript (a, i) -> (
+          match a.ty with
+          | String | Ref String ->
+              self#compile_lvalue a;
+              self#compile_value i;
+              self#write_instruction0 C_REF
+          | _ -> self#compile_variable_value e)
+      | Ident (_, EnumValue (enum, name)) ->
+          self#write_instruction1 PUSH
+            (List.Assoc.find_exn enum.values name ~equal:String.equal)
+      | This -> self#write_instruction0 PUSHSTRUCTPAGE
+      | Null -> (
+          match e.ty with
+          | Delegate _ -> self#write_instruction0 DG_NEW
+          | _ -> self#compile_lvalue e)
+      | Unary (op, a) -> self#compile_unary e op a
+      | Binary (op, a, b) -> self#compile_binary e op a b
+      | Assign (op, lhs, rhs) -> self#compile_assign e op lhs rhs
+      | Seq (a, b) ->
+          self#compile_value a;
+          self#compile_discard a;
+          self#compile_value b
+      | Ternary (c, a, b) ->
+          (* Both branches leave an owned object. *)
+          let f =
+            if Ownership.holds_object e.ty then self#compile_owned
+            else self#compile_value
+          in
+          self#compile_branches c a b ~f
+      | Cast (t, a) -> self#compile_cast e t a
+      | Call (callee, args, call_type) ->
+          self#compile_call e callee args call_type
+      | DummyRef (v, a) ->
+          self#compile_temporary v a;
+          (* A temporary that holds the location of a scalar gives its value
+             where the expression is a value. *)
+          if is_two_word_type v.type_spec.ty && not (is_two_word_type e.ty) then
+            self#write_instruction0 REF
+      | RvalueRef a -> self#compile_lvalue a
+      | Ident (_, GlobalConstant _) | Member (_, _, ClassConst _) ->
+          compiler_bug "constant not eliminated" (Some node)
+      | New _ -> compiler_bug "new without a temporary" (Some node)
+      | Ident
+          ( _,
+            ( UnresolvedIdent | FunctionName _ | TemplateName _ | HLLName _
+            | System | BuiltinFunction _ ) )
+      | Member
+          ( _,
+            _,
+            ( UnresolvedMember | HLLFunction _ | SystemFunction _
+            | BuiltinMethod _ | BuiltinHLL _ | MethodTemplate _ | EnumFunction _
+              ) ) ->
+          compiler_bug "not a value" (Some node)
+      | Generic _ -> compiler_bug "template not instantiated" (Some node)
+      | FuncAddr _ | MemberAddr _ | Member (_, _, ClassMethod _) ->
+          not_yet_supported "function value" node
+      | Lambda _ -> not_yet_supported "lambda" node
+      | Member (_, _, ClassProperty _) -> not_yet_supported "property" node
+      | NullCond _ | ChainRoot | NullCoalesce _ ->
+          not_yet_supported "?. and ??" node
+      | ArrayLiteral _ -> not_yet_supported "array literal" node
+      | CondDecl _ -> not_yet_supported "interface" node
+
+    (* c ? a : b, where [f] compiles the branches. *)
+    method private compile_branches c a b ~f =
+      self#compile_value c;
+      let ifz_addr = current_address + 2 in
+      self#write_instruction1 IFZ 0;
+      f a;
+      let jump_addr = current_address + 2 in
+      self#write_instruction1 JUMP 0;
+      self#write_address_at ifz_addr current_address;
+      f b;
+      self#write_address_at jump_addr current_address
+
+    (* The number of words of the value of [e]. A variable of a reference to a
+       scalar gives the scalar. *)
+    method private value_words (e : expression) =
+      match e.ty with
+      | Void -> 0
+      | IFace _ -> 2
+      | t when is_ref_scalar t -> (
+          match e.node with
+          | Ident _ | Member _ | Subscript _ -> 1
+          | Seq (_, b) -> self#value_words b
+          | _ -> 2)
+      | _ -> 1
+
+    (** Discards the value of [e]. An owned object is released. *)
+    method compile_discard (e : expression) =
+      let is_owned_object =
+        match e.node with
+        | Assign
+            ( _,
+              ({
+                 node = Ident _ | Member (_, _, ClassVariable _) | Subscript _;
+                 _;
+               } as lhs),
+              _ ) ->
+            (* The assignment of an object leaves an owned object, also where
+               the type of the assignment is void. *)
+            Ownership.holds_object (fst (referent (self#slot_type lhs)))
+        | _ -> Ownership.holds_object e.ty && not (Ownership.is_borrowed e)
+      in
+      if is_owned_object then self#write_instruction0 DELETE
+      else
+        for _ = 1 to self#value_words e do
+          self#write_instruction0 POP
+        done
+
+    (* --- temporaries --- *)
+
+    (* Stores the value of [e] in the temporary [v]. Leaves the location of a
+       scalar, the two words of the location of a scalar or of an interface
+       value, or the object. *)
+    method private compile_temporary (v : variable) (e : expression) =
+      let i = var_index v in
+      let store_new s ctor args =
+        self#local_release i;
+        self#local_ref i;
+        Option.iter args ~f:(fun (args, f) -> self#compile_arguments args f);
+        self#write_instruction2 NEW s ctor;
+        self#write_instruction0 ASSIGN
+      in
+      match (v.type_spec.ty, e.node) with
+      | t, _ when is_scalar t ->
+          (* The variable holds the value to make a reference to it. *)
+          self#compile_value e;
+          self#write_instruction0 PUSHLOCALPAGE;
+          self#write_instruction0 SWAP;
+          self#write_instruction1 PUSH i;
+          self#write_instruction0 SWAP;
+          self#write_instruction0 ASSIGN;
+          self#write_instruction0 POP;
+          self#local_ref i
+      | _, New { ty = Struct (_, s); _ } ->
+          store_new s (-1) None;
+          self#add_temporary v
+      | ( _,
+          Call
+            ( { node = New { ty = Struct (_, s); _ }; _ },
+              args,
+              ConstructorCall f ) ) ->
+          store_new s (fun_index f) (Some (args, f));
+          self#add_temporary v
+      | t, _ when is_two_word_type t ->
+          self#compile_value e;
+          self#local_release i;
+          self#write_instruction0 PUSHLOCALPAGE;
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction1 PUSH i;
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction0 R_ASSIGN;
+          self#add_temporary v
+      | _ ->
+          self#compile_value e;
+          self#local_release i;
+          self#write_instruction0 PUSHLOCALPAGE;
+          self#write_instruction0 SWAP;
+          self#write_instruction1 PUSH i;
+          self#write_instruction0 SWAP;
+          self#write_instruction0 ASSIGN;
+          self#add_temporary v
+
+    method private add_temporary (v : variable) =
+      if not (List.mem temporaries v ~equal:phys_equal) then
+        temporaries <- v :: temporaries
+
+    (* --- operators --- *)
+
+    method private compile_unary (e : expression) op (a : expression) =
+      match op with
+      | UPlus -> self#compile_value a
+      | UMinus ->
+          self#compile_value a;
+          self#write_instruction0 (Opcodes.negate a.ty)
+      | BitNot ->
+          self#compile_value a;
+          self#write_instruction0 COMPL
+      | LogNot ->
+          self#compile_value a;
+          self#write_instruction0 NOT;
+          (* The value of !b of AIN v11 is an int. *)
+          if (not is_v12) && Poly.equal a.ty Bool then
+            self#write_instruction0 ITOB
+      | PreInc | PreDec ->
+          self#compile_incdec_lvalue e a;
+          self#write_instruction0 DUP2;
+          self#write_instruction0 (self#incdec_instruction e op a);
+          self#write_instruction0 REF
+      | PostInc | PostDec ->
+          self#compile_incdec_lvalue e a;
+          self#write_instruction0 DUP2;
+          self#write_instruction0 REF;
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction0 (self#incdec_instruction e op a)
+
+    method private compile_incdec_lvalue (e : expression) (a : expression) =
+      match a.node with
+      | Member (_, _, ClassProperty _) ->
+          not_yet_supported "property" (ASTExpression e)
+      | _ -> self#compile_lvalue a
+
+    method private incdec_instruction (e : expression) op (a : expression) =
+      match Opcodes.incdec op (fst (referent a.ty)) with
+      | Some instruction -> instruction
+      | None ->
+          compiler_bug "invalid inc/dec expression" (Some (ASTExpression e))
+
+    method private compile_binary (e : expression) op (a : expression)
+        (b : expression) =
+      let node = ASTExpression e in
+      match op with
+      | LogAnd -> self#compile_logical ~short_circuit:IFZ ~value:0 a b
+      | LogOr -> self#compile_logical ~short_circuit:IFNZ ~value:1 a b
+      | RefEqual | RefNEqual -> (
+          match (a.ty, b.ty) with
+          | IFace _, _ | _, IFace _ -> not_yet_supported "interface" node
+          | ta, tb when is_ref_scalar ta || is_ref_scalar tb ->
+              (* The locations of the scalars are compared. *)
+              self#compile_lvalue a;
+              self#compile_lvalue b;
+              self#write_instruction0
+                (match op with RefEqual -> R_EQUALE | _ -> R_NOTE)
+          | _ ->
+              (* The objects are compared. *)
+              self#compile_lvalue a;
+              self#compile_lvalue b;
+              self#write_instruction0
+                (match op with RefEqual -> EQUALE | _ -> NOTE))
+      | _ -> (
+          let ta = match a.ty with EnumType _ -> Jaf.Int | t -> t in
+          (* The string operators release their operands. *)
+          let operand (x : expression) =
+            match x.ty with
+            | String -> self#compile_owned x
+            | _ -> self#compile_value x
+          in
+          operand a;
+          operand b;
+          match (Opcodes.binary ta op, ta, op) with
+          | Some instruction, _, _ -> self#write_instruction0 instruction
+          | None, String, Modulo -> (
+              match Opcodes.string_format_type b.ty with
+              | Some t -> self#write_instruction1 S_MOD t
+              | None ->
+                  compiler_bug "invalid type for string formatting" (Some node))
+          | None, _, _ -> compiler_bug "invalid binary expression" (Some node))
+
+    (* a && b and a || b. The value is [value] if [a] or [b] makes the jump of
+       [short_circuit]. *)
+    method private compile_logical ~short_circuit ~value a b =
+      self#compile_value a;
+      let a_addr = current_address + 2 in
+      self#write_instruction1 short_circuit 0;
+      self#compile_value b;
+      let b_addr = current_address + 2 in
+      self#write_instruction1 short_circuit 0;
+      self#write_instruction1 PUSH (1 - value);
+      let end_addr = current_address + 2 in
+      self#write_instruction1 JUMP 0;
+      self#write_address_at a_addr current_address;
+      self#write_address_at b_addr current_address;
+      self#write_instruction1 PUSH value;
+      self#write_address_at end_addr current_address
+
+    method private compile_cast (e : expression) (dst : jaf_type)
+        (a : expression) =
+      let is_integer : jaf_type -> bool = function
+        | Int | EnumType _ -> true
+        | _ -> false
+      in
+      let convert instruction =
+        self#compile_value a;
+        Option.iter instruction ~f:self#write_instruction0
+      in
+      match (a.ty, dst) with
+      | src, Float when is_integer src -> convert (Some ITOF)
+      | Float, dst when is_integer dst -> convert (Some FTOI)
+      | src, Bool when is_integer src -> convert (Some ITOB)
+      | (Int | Bool | EnumType _), (Int | EnumType _)
+      | Bool, Bool
+      | Float, Float
+      | String, String
+      | LongInt, LongInt ->
+          convert None
+      | (Int | Bool), LongInt -> convert (Some ITOLI)
+      | LongInt, Int -> convert None
+      | (Int | Bool | Float | LongInt | EnumType _), String ->
+          compile_error
+            "string(x) is not supported in AIN v11 and later. Use x.String()."
+            (ASTExpression e)
+      | String, Int -> convert (Some STOI)
+      | _ -> not_yet_supported "cast" (ASTExpression e)
+
+    (* --- assignments --- *)
+
+    method private compile_assign (e : expression) op (lhs : expression)
+        (rhs : expression) =
+      let node = ASTExpression e in
+      (* The assignment to a reference to an object assigns to the
+         object. *)
+      let t =
+        match lhs.node with
+        | Member (_, _, ClassProperty _) -> not_yet_supported "property" node
+        | Subscript _ | Ident _ | Member _ -> (
+            match fst (referent (self#slot_type lhs)) with
+            | Ref t when Ownership.is_object_type t -> t
+            | t -> t)
+        | _ -> lhs.ty
+      in
+      let assign instruction ~rhs:compile_rhs =
+        self#compile_lvalue lhs;
+        compile_rhs rhs;
+        self#write_instruction0 instruction
+      in
+      match (t, op) with
+      | String, EqAssign -> assign S_ASSIGN ~rhs:self#compile_owned
+      | String, PlusAssign -> assign S_PLUSA2 ~rhs:self#compile_owned
+      | Struct _, EqAssign -> assign SR_ASSIGN ~rhs:self#compile_owned
+      | Array _, EqAssign -> assign X_SET ~rhs:self#compile_owned
+      | Delegate _, (EqAssign | PlusAssign | MinusAssign) ->
+          assign
+            (match op with
+            | EqAssign -> DG_ASSIGN
+            | PlusAssign -> DG_PLUSA
+            | _ -> DG_MINUSA)
+            ~rhs:self#compile_delegate_value
+      | IFace _, _ -> not_yet_supported "interface" node
+      | t, op -> (
+          let t = match t with EnumType _ -> Jaf.Int | t -> t in
+          match Opcodes.assign op t with
+          | Some instruction -> assign instruction ~rhs:self#compile_value
+          | None -> compiler_bug "invalid assignment" (Some node))
+
+    (* A delegate value is always a new reference. *)
+    method private compile_delegate_value (e : expression) =
+      match (e.node, e.ty) with
+      | Null, _ -> self#write_instruction0 DG_NEW
+      | Ternary (c, a, b), _ ->
+          self#compile_branches c a b ~f:self#compile_delegate_value
+      | _, (TyMethod _ | TyFunction _) ->
+          self#compile_value e;
+          self#write_instruction0 DG_NEW_FROM_METHOD
+      | _ -> self#compile_owned e
+
+    (* lhs <- rhs, and the declaration of a reference variable with the
+       initializer [rhs]. The location of the variable is on the stack. *)
+    method private compile_reference_assign ~is_init (lhs_type : jaf_type)
+        (rhs : expression) =
+      let is_null = match rhs.node with Null -> true | _ -> false in
+      if is_ref_scalar lhs_type then
+        self#compile_scalar_reference_assign ~is_init ~is_null rhs
+      else self#compile_object_reference_assign ~is_init ~is_null rhs
+
+    (* The variable holds the location of a scalar, and the reference count of
+       its page. *)
+    method private compile_scalar_reference_assign ~is_init ~is_null rhs =
+      let rhs_location () =
+        if is_null then (
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction1 PUSH 0)
+        else self#compile_lvalue rhs
+      in
+      self#write_instruction0 DUP2;
+      if is_init && is_v12 then (
+        self#write_instruction0 REF;
+        self#write_instruction0 DELETE;
+        rhs_location ();
+        self#write_instruction0 R_ASSIGN;
+        self#write_instruction0 POP;
+        self#write_instruction0 (if is_null then POP else SP_INC))
+      else (
+        self#write_instruction0 REFREF;
+        self#write_instruction0 POP;
+        self#write_instruction0 DELETE;
+        if is_init && not is_null then (
+          (* The location of the variable stays below for SP_INC. *)
+          self#write_instruction0 DUP2;
+          rhs_location ();
+          self#write_instruction0 R_ASSIGN;
+          self#write_instruction0 POP;
+          self#write_instruction0 POP;
+          self#write_instruction0 REF;
+          self#write_instruction0 SP_INC)
+        else (
+          rhs_location ();
+          if not is_null then (
+            self#write_instruction0 DUP_U2;
+            self#write_instruction0 SP_INC);
+          self#write_instruction0 R_ASSIGN;
+          self#write_instruction0 POP;
+          self#write_instruction0 POP))
+
+    (* The variable holds an object, and a reference count of it. *)
+    method private compile_object_reference_assign ~is_init ~is_null rhs =
+      let rhs_object () =
+        if is_null then self#write_instruction1 PUSH (-1)
+        else self#compile_lvalue rhs
+      in
+      self#write_instruction0 DUP2;
+      self#write_instruction0 REF;
+      if is_v12 && not is_init then (
+        (* The old object is released after the new one is evaluated. *)
+        rhs_object ();
+        self#write_instruction0 SWAP;
+        self#write_instruction0 DELETE;
+        self#write_instruction0 ASSIGN;
+        self#write_instruction0 SP_INC)
+      else (
+        self#write_instruction0 DELETE;
+        rhs_object ();
+        match (is_init, is_null) with
+        | true, _ ->
+            self#write_instruction0 ASSIGN;
+            self#write_instruction0
+              (if is_null && not is_v12 then POP else SP_INC)
+        | false, true ->
+            self#write_instruction0 ASSIGN;
+            self#write_instruction0 POP
+        | false, false ->
+            self#write_instruction0 DUP;
+            self#write_instruction0 SP_INC;
+            self#write_instruction0 ASSIGN;
+            self#write_instruction0 POP)
+
+    (* --- calls --- *)
+
+    method private compile_argument (arg : expression option) (t : jaf_type) =
+      match arg with
+      | None -> compiler_bug "missing argument" None
+      | Some arg -> (
+          match t with
+          | Ref t when is_scalar t -> (
+              match arg.node with
+              | Null ->
+                  self#write_instruction1 PUSH (-1);
+                  self#write_instruction1 PUSH 0
+              | _ -> self#compile_lvalue arg)
+          | Ref _ -> self#compile_lvalue arg
+          | VarRef _ -> self#compile_location arg
+          | Delegate _ -> self#compile_delegate_value arg
+          | HLLFunc -> not_yet_supported "hll_func" (ASTExpression arg)
+          | _ -> self#compile_owned arg)
+
+    method private compile_arguments args (f : fundecl) =
+      List.iter2_exn args f.params ~f:(fun arg (param : variable) ->
+          self#compile_argument arg param.type_spec.ty)
+
+    method private compile_call (e : expression) (callee : expression) args
+        call_type =
+      let node = ASTExpression e in
+      match call_type with
+      | FunctionCall f ->
+          self#compile_arguments args f;
+          self#write_instruction1 CALLFUNC (fun_index f)
+      | MethodCall f -> (
+          match callee.node with
+          | Member ({ ty = IFace _; _ }, _, _) ->
+              not_yet_supported "interface" node
+          | Member (obj, _, _) ->
+              self#compile_lvalue obj;
+              self#write_instruction1 PUSH (fun_index f);
+              self#compile_arguments args f;
+              self#write_instruction1 CALLMETHOD (param_slots f)
+          | _ -> compiler_bug "method call without an object" (Some node))
+      | BuiltinCall Assert ->
+          self#compile_arguments args
+            (Builtin.fundecl_of_builtin ctx Assert Void None);
+          self#write_instruction0 ASSERT
+      | ConstructorCall _ ->
+          compiler_bug "constructor call without a temporary" (Some node)
+      | SystemCall sys ->
+          self#compile_arguments args (Builtin.fundecl_of_syscall sys);
+          self#write_instruction1 CALLSYS (int_of_syscall sys)
+      | HLLCall _ | BuiltinCall _ -> not_yet_supported "HLL call" node
+      | DelegateCall _ -> not_yet_supported "delegate call" node
+      | FuncTypeCall _ -> compiler_bug "functype call" (Some node)
+      | UnresolvedCall -> compiler_bug "unresolved call" (Some node)
+
+    (* --- statements --- *)
+
+    (* The condition of a control statement is a full expression. *)
+    method private compile_condition (e : expression) =
+      self#compile_value e;
+      self#release_temporaries
+
+    (* An expression statement, and the increment of a for statement. *)
+    method private compile_expression_statement (e : expression) =
+      self#compile_value e;
+      self#release_temporaries;
+      self#compile_discard e
+
+    method compile_statement (stmt : statement) =
+      self#mark_location stmt.loc;
+      (* The variables that are out of scope after a jump *)
+      List.iter (List.rev stmt.delete_vars) ~f:self#compile_delete_var;
+      match stmt.node with
+      | EmptyStatement -> ()
+      | Declarations decls ->
+          List.iter decls.vars ~f:self#compile_variable_declaration
+      | Expression e -> self#compile_expression_statement e
+      | Compound stmts -> self#compile_block stmts
+      | Label name -> self#add_label name stmt
+      | If ({ node = CondDecl _; _ }, _, _) ->
+          not_yet_supported "interface" (ASTStatement stmt)
+      | If (test, con, alt) -> self#compile_if test con alt
+      | While (test, body) ->
+          let loop_addr = current_address in
+          self#start_loop loop_addr;
+          self#compile_condition test;
+          let break_addr = current_address + 2 in
+          self#write_instruction1 IFZ 0;
+          self#compile_statement body;
+          self#write_instruction1 JUMP loop_addr;
+          self#write_address_at break_addr current_address;
+          self#end_loop
+      | DoWhile (test, body) ->
+          let loop_addr = current_address in
+          self#start_loop (-1);
+          self#compile_statement body;
+          self#resolve_continues;
+          self#compile_condition test;
+          self#write_instruction1 IFNZ loop_addr;
+          self#end_loop
+      | For (init, test, inc, body) -> self#compile_for init test inc body
+      | Goto name -> self#write_goto name stmt
+      | Continue -> self#add_continue (ASTStatement stmt)
+      | Break ->
+          self#push_break_addr (current_address + 2) (ASTStatement stmt);
+          self#write_instruction1 JUMP 0
+      | Switch (e, stmts) ->
+          (match e.ty with
+          | String -> self#compile_owned e
+          | _ -> self#compile_value e);
+          self#release_temporaries;
+          self#start_switch e.ty (ASTExpression e);
+          self#push_break_addr (current_address + 2) (ASTStatement stmt);
+          self#write_instruction1 JUMP 0;
+          (* In AIN v12, the variables declared in the body are released only
+             by break. In AIN v11, they are the variables of the enclosing
+             block. *)
+          if is_v12 then self#start_scope;
+          List.iter stmts ~f:self#compile_statement;
+          if is_v12 then self#end_scope ~release:false ();
+          self#end_switch
+      | Case { node; _ } -> self#add_switch_case node (ASTStatement stmt)
+      | Default -> self#set_switch_default (ASTStatement stmt)
+      | Return e -> self#compile_return e
+      | Jump name ->
+          self#write_instruction1 S_PUSH (self#add_string name);
+          self#write_instruction0 CALLONJUMP
+      | Jumps e ->
+          self#compile_owned e;
+          self#write_instruction0 CALLONJUMP
+      | Message msg -> self#write_instruction1 MSG (self#add_message msg)
+      | RefAssign
+          ( ({ node = Ident _ | Member (_, _, ClassVariable _) | Subscript _; _ }
+             as lhs),
+            rhs ) ->
+          let t = self#slot_type lhs in
+          (match t with
+          | IFace _ -> not_yet_supported "interface" (ASTStatement stmt)
+          | _ -> ());
+          self#compile_location lhs;
+          (* The element variable of foreach refers to the element. *)
+          (match t with
+          | VarRef _ -> self#write_instruction0 REFREF
+          | _ -> ());
+          let t = match t with VarRef t -> t | t -> t in
+          self#compile_reference_assign ~is_init:false t rhs;
+          self#release_temporaries
+      | ObjSwap (a, b) ->
+          self#compile_location a;
+          self#compile_location b;
+          self#write_instruction1 OBJSWAP
+            (Ain.Type.int_of_data_type (Ain.version ctx.ain)
+               (jaf_to_ain_type a.ty));
+          self#release_temporaries
+      | RefAssign _ -> not_yet_supported "property or ?." (ASTStatement stmt)
+      | ForEach _ -> not_yet_supported "foreach" (ASTStatement stmt)
+
+    method private compile_if test con alt =
+      let has_else =
+        match alt.node with EmptyStatement -> false | _ -> true
+      in
+      self#compile_condition test;
+      let else_addr =
+        if is_v12 then (
+          let then_addr = current_address + 2 in
+          self#write_instruction1 IFNZ 0;
+          let else_addr = current_address + 2 in
+          self#write_instruction1 JUMP 0;
+          self#write_address_at then_addr current_address;
+          else_addr)
+        else
+          let else_addr = current_address + 2 in
+          self#write_instruction1 IFZ 0;
+          else_addr
+      in
+      self#compile_statement con;
+      if has_else then (
+        let end_addr = current_address + 2 in
+        self#write_instruction1 JUMP 0;
+        self#write_address_at else_addr current_address;
+        self#compile_statement alt;
+        self#write_address_at end_addr current_address)
+      else self#write_address_at else_addr current_address
+
+    (* The variables declared in [init] are released after the loop. *)
+    method private compile_for init test inc body =
+      self#start_scope;
+      self#compile_statement init;
+      (match (test, inc) with
+      | None, None ->
+          let loop_addr = current_address in
+          self#start_loop loop_addr;
+          self#compile_statement body;
+          self#write_instruction1 JUMP loop_addr;
+          self#end_loop
+      | _ ->
+          let test_addr = current_address in
+          let break_addr =
+            Option.map test ~f:(fun e ->
+                self#compile_condition e;
+                let break_addr = current_address + 2 in
+                self#write_instruction1 IFZ 0;
+                break_addr)
+          in
+          let body_addr = current_address + 2 in
+          self#write_instruction1 JUMP 0;
+          let loop_addr = current_address in
+          self#start_loop loop_addr;
+          Option.iter inc ~f:self#compile_expression_statement;
+          self#write_instruction1 JUMP test_addr;
+          if is_v12 && Option.is_some test then
+            self#write_instruction1 JUMP test_addr;
+          self#write_address_at body_addr current_address;
+          self#compile_statement body;
+          self#write_instruction1 JUMP loop_addr;
+          Option.iter break_addr ~f:(fun addr ->
+              self#write_address_at addr current_address);
+          self#end_loop);
+      self#end_scope ()
+
+    (* RETURN releases all the local variables, so the temporaries are not
+       released before it. *)
+    method private compile_return (e : expression option) =
+      let f = Option.value_exn current_function in
+      (match e with
+      | None -> ()
+      | Some e -> (
+          let is_null = match e.node with Null -> true | _ -> false in
+          match f.return.ty with
+          | t when is_ref_scalar t ->
+              self#compile_argument (Some e) t;
+              if not is_null then (
+                self#write_instruction0 DUP_U2;
+                self#write_instruction0 SP_INC)
+          | IFace _ ->
+              self#compile_value e;
+              if not is_null then (
+                self#write_instruction0 DUP_U2;
+                self#write_instruction0 SP_INC)
+          | Ref _ ->
+              self#compile_lvalue e;
+              if not is_null then (
+                self#write_instruction0 DUP;
+                self#write_instruction0 SP_INC)
+          | _ -> self#compile_owned e));
+      temporaries <- [];
+      self#write_instruction0 RETURN
+
+    (* --- declarations --- *)
+
+    method private compile_variable_declaration (v : variable) =
+      if not v.is_const then (
+        self#scope_add_var v;
+        let i = var_index v in
+        let lhs =
+          {
+            node = Ident (v.name, LocalVariable v);
+            ty = v.type_spec.ty;
+            loc = v.location;
+          }
+        in
+        let assign rhs =
+          self#compile_expression_statement
+            (make_expr ~ty:v.type_spec.ty ~loc:v.location
+               (Assign (EqAssign, lhs, rhs)))
+        in
+        let default value = make_expr ~ty:v.type_spec.ty value in
+        match v.type_spec.ty with
+        | _ when v.is_interface_decl ->
+            not_yet_supported "interface" (ASTVariable v)
+        | Struct (_, s) -> (
+            match v.initval with
+            | None -> self#local_create i s
+            | Some rhs when is_v12 ->
+                (* A new object takes a copy of the value. *)
+                self#local_ref i;
+                self#write_instruction0 DUP2;
+                self#write_instruction0 REF;
+                self#write_instruction0 DELETE;
+                self#write_instruction0 DUP2;
+                self#write_instruction2 NEW s (-1);
+                self#write_instruction0 ASSIGN;
+                self#write_instruction0 POP;
+                self#write_instruction0 REF;
+                self#compile_owned rhs;
+                self#write_instruction0 SR_ASSIGN;
+                self#release_temporaries;
+                self#write_instruction0 DELETE
+            | Some rhs ->
+                self#local_create i s;
+                assign rhs)
+        | Array t -> (
+            match (v.initval, v.array_dim) with
+            | Some { node = ArrayLiteral _; _ }, _ ->
+                not_yet_supported "array literal" (ASTVariable v)
+            | Some rhs, _ -> assign rhs
+            | None, [] ->
+                self#local_ref i;
+                self#write_instruction0 REF;
+                self#compile_array_call "Free" t
+            | None, dims ->
+                (* Array.Alloc takes four dimensions. *)
+                self#local_ref i;
+                self#write_instruction0 REF;
+                List.iter dims ~f:self#compile_value;
+                for _ = List.length dims to 3 do
+                  self#write_instruction1 PUSH (-1)
+                done;
+                self#compile_array_call "Alloc" t)
+        | Ref _ as t ->
+            self#local_ref i;
+            self#compile_reference_assign ~is_init:true t
+              (Option.value v.initval ~default:(default Null));
+            self#release_temporaries
+        | IFace _ -> not_yet_supported "interface" (ASTVariable v)
+        | Delegate _ -> (
+            match v.initval with
+            | Some rhs -> assign rhs
+            | None ->
+                self#local_ref i;
+                self#write_instruction0 REF;
+                if is_v12 then (
+                  self#write_instruction0 DG_NEW;
+                  self#write_instruction0 DG_ASSIGN;
+                  self#write_instruction0 DELETE)
+                else self#write_instruction0 DG_CLEAR)
+        | t ->
+            assign
+              (match (v.initval, t) with
+              | Some rhs, _ -> rhs
+              | None, Float -> default (ConstFloat 0.0)
+              | None, String -> default (ConstString "")
+              | None, _ -> default (ConstInt 0)))
+
+    method private compile_block (stmts : statement list) =
+      self#start_scope;
+      List.iter stmts ~f:self#compile_statement;
+      self#end_scope ()
+
+    (* The value that a function returns at the end of its body. *)
+    method private compile_default_return (f : fundecl) =
+      match f.return.ty with
+      | Void -> ()
+      | t when is_two_word_type t ->
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction1 PUSH 0
+      | String -> self#write_instruction1 S_PUSH (self#add_string "")
+      | Float -> self#write_instruction1_float F_PUSH 0.0
+      | t when is_scalar t -> self#write_instruction1 PUSH 0
+      | _ -> self#write_instruction1 PUSH (-1)
+
+    (** Emits a function. *)
+    method compile_function (f : fundecl) =
+      let is_null = String.equal (mangled_name f) "NULL" in
+      (* Methods and the struct initializer S@0 have no ENDFUNC. *)
+      let endfunc =
+        (not is_null)
+        && (Option.is_none f.class_name
+           || f.is_static || f.is_lambda || String.equal f.name "2")
+      in
+      self#write_function f ~endfunc ~body:(fun () ->
+          self#compile_block (Option.value_exn f.body);
+          if not (f.is_label || is_null) then (
+            self#compile_default_return f;
+            self#write_instruction0 RETURN));
+      if not (List.is_empty temporaries) then
+        compiler_bug "temporary variables are not released"
+          (Some (ASTDeclaration (Function f)))
+
+    (** Compiles the declarations of a source file. *)
+    method compile ?(eof = true) jaf_name (decls : declaration list) =
+      let compile_decl = function
+        | Jaf.Function f -> self#compile_function f
+        | StructDef d ->
+            List.iter d.decls ~f:(function
+              | AccessSpecifier _ | MemberDecl _ -> ()
+              | Constructor f | Destructor f | Method f ->
+                  if Option.is_some f.body then self#compile_function f
+              | Property _ as d ->
+                  not_yet_supported "property" (ASTStructDecl d))
+        | Global _ | GlobalGroup _ | FuncTypeDef _ | DelegateDef _
+        | InterfaceDef _ ->
+            ()
+        | Enum _ as d -> not_yet_supported "enum" (ASTDeclaration d)
+      in
+      List.iter decls ~f:compile_decl;
+      if eof then self#write_eof jaf_name;
+      self#write_buffer
+  end
+
+let compile ?eof ctx jaf_name decls debug_info =
+  (new jaf_compiler ctx debug_info)#compile ?eof jaf_name decls

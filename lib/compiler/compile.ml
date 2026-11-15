@@ -133,12 +133,19 @@ let allocation_pass ctx program =
     | Hll _ -> ())
 
 (* pass 5: Code generation *)
+(* Emits the code of the declarations of a source file with the code
+   generator of the AIN version. *)
+let generate_code ?eof ctx jaf_name decls debug_info =
+  if ctx.version >= 1100 then
+    CodegenV11.compile ?eof ctx jaf_name decls debug_info
+  else Codegen.compile ?eof ctx jaf_name decls debug_info
+
 let codegen_pass ctx program debug_info =
   List.iter program ~f:(function
     | Jaf (jaf_name, jaf) ->
         (* TODO: disable in release builds *)
         SanityCheck.check_invariants ctx jaf;
-        Codegen.compile ctx jaf_name jaf debug_info
+        generate_code ctx jaf_name jaf debug_info
     | Hll _ -> ())
 
 let compile ctx sources debug_info read_file =

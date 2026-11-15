@@ -1,0 +1,63 @@
+int ForLoop(int n)
+{
+	int Total;
+	for (int i = 0; i < n; i++) {
+		if (i == 3) {
+			continue;
+		}
+		Total += i;
+	}
+	return Total;
+}
+
+int WhileLoop(int Total)
+{
+	while (Total > 100) {
+		Total -= 10;
+		if (Total == 50) {
+			break;
+		}
+	}
+	do {
+		Total++;
+	} while (Total < 10);
+	return Total;
+}
+
+string Choose(int n, string s)
+{
+	switch (n) {
+	case 0:
+		return "zero";
+	case 1:
+		s = "one";
+		break;
+	default:
+		s = "many";
+	}
+	switch (s) {
+	case "one":
+		n = 1;
+		break;
+	case "two":
+		n = 2;
+	}
+	return s;
+}
+
+void Locals(ref CPoint p)
+{
+	array<int> a[3];
+	a[0] = 1;
+	a[1] = a[0] + 2;
+	SPair s;
+	s.A = 1;
+	s.B = 2.5;
+	ref int r = s.A;
+	r = 2;
+	if (r === s.A) {
+		p.X = 3;
+	}
+	'Done';
+}
+

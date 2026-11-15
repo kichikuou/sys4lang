@@ -25,6 +25,7 @@ let arg_to_string dasm ain (argtype : Bytecode.argtype) arg =
   | Int -> Int32.to_string arg
   | Float -> Int32.float_of_bits arg |> Float.to_string
   | Address -> Int32.to_string arg
+  | Function when Int32.(arg < 0l) -> Int32.to_string arg
   | Function -> (Ain.get_function_by_index ain (Int32.to_int_exn arg)).name
   | String ->
       sprintf "\"%s\""
@@ -59,6 +60,29 @@ let print_disassemble ain =
       (Bytecode.string_of_opcode opcode)
       (String.concat ~sep:", "
          (List.map2_exn ~f:(arg_to_string dasm ain) argtypes args));
+    Dasm.next dasm
+  done
+
+(* Prints the code from "FUNC name" to the next FUNC or EOF. *)
+let print_function name ain =
+  let dasm = Dasm.create ain in
+  let printing = ref false in
+  while not (Dasm.eof dasm) do
+    let opcode = Bytecode.opcode_of_int (Dasm.opcode dasm) in
+    let argtypes = Dasm.argument_types dasm in
+    let args = Dasm.arguments dasm in
+    (match (opcode, args) with
+    | FUNC, [ f ] ->
+        printing :=
+          String.equal name
+            (Ain.get_function_by_index ain (Int32.to_int_exn f)).name
+    | EOF, _ -> printing := false
+    | _ -> ());
+    if !printing then
+      Stdio.printf "%03d: %s %s\n" (Dasm.addr dasm)
+        (Bytecode.string_of_opcode opcode)
+        (String.concat ~sep:", "
+           (List.map2_exn ~f:(arg_to_string dasm ain) argtypes args));
     Dasm.next dasm
   done
 
@@ -1473,4 +1497,577 @@ globalgroup G { int a; }
     test.jaf:2:1-25: Global groups require AIN version 5 or later
         2 | globalgroup G { int a; }
             ^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "v12 copies of borrowed objects" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    void g(string s, ref string r) {}
+    string f(string a) {
+      g(a, a);
+      return a;
+    }
+  |};
+  [%expect
+    {|
+    014: FUNC f
+    020: PUSHLOCALPAGE
+    022: PUSH 0
+    028: REF
+    030: A_REF
+    032: PUSHLOCALPAGE
+    034: PUSH 0
+    040: REF
+    042: CALLFUNC g
+    048: PUSHLOCALPAGE
+    050: PUSH 0
+    056: REF
+    058: A_REF
+    060: RETURN
+    062: S_PUSH ""
+    068: RETURN
+    070: ENDFUNC f
+    |}]
+
+let%expect_test "v12 temporary of a call that returns a reference" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    class C { public: int n; };
+    C g_c;
+    ref C Get() { return g_c; }
+    void f() {
+      Get().n = 1;
+      if (Get().n == 2) {}
+      Get();
+    }
+  |};
+  [%expect
+    {|
+    036: FUNC f
+    042: CALLFUNC Get
+    048: PUSHLOCALPAGE
+    050: PUSH 0
+    056: REF
+    058: DELETE
+    060: PUSHLOCALPAGE
+    062: SWAP
+    064: PUSH 0
+    070: SWAP
+    072: ASSIGN
+    074: PUSH 0
+    080: PUSH 1
+    086: ASSIGN
+    088: PUSHLOCALPAGE
+    090: PUSH 0
+    096: DUP2
+    098: REF
+    100: DELETE
+    102: PUSH -1
+    108: ASSIGN
+    110: POP
+    112: POP
+    114: CALLFUNC Get
+    120: PUSHLOCALPAGE
+    122: PUSH 1
+    128: REF
+    130: DELETE
+    132: PUSHLOCALPAGE
+    134: SWAP
+    136: PUSH 1
+    142: SWAP
+    144: ASSIGN
+    146: PUSH 0
+    152: REF
+    154: PUSH 2
+    160: EQUALE
+    162: PUSHLOCALPAGE
+    164: PUSH 1
+    170: DUP2
+    172: REF
+    174: DELETE
+    176: PUSH -1
+    182: ASSIGN
+    184: POP
+    186: IFNZ 198
+    192: JUMP 198
+    198: CALLFUNC Get
+    204: PUSHLOCALPAGE
+    206: PUSH 2
+    212: REF
+    214: DELETE
+    216: PUSHLOCALPAGE
+    218: SWAP
+    220: PUSH 2
+    226: SWAP
+    228: ASSIGN
+    230: PUSHLOCALPAGE
+    232: PUSH 2
+    238: DUP2
+    240: REF
+    242: DELETE
+    244: PUSH -1
+    250: ASSIGN
+    252: POP
+    254: POP
+    256: RETURN
+    258: ENDFUNC f
+    |}]
+
+let%expect_test "v11 temporary of a call that returns a reference" =
+  compile_test ~ain_version:(11, 0) ~print:(print_function "f")
+    {|
+    class C { public: int n; };
+    C g_c;
+    ref C Get() { return g_c; }
+    void f() { Get().n = 1; }
+  |};
+  [%expect
+    {|
+    036: FUNC f
+    042: CALLFUNC Get
+    048: PUSHLOCALPAGE
+    050: PUSH 0
+    056: REF
+    058: CHECKUDO
+    060: PUSHLOCALPAGE
+    062: SWAP
+    064: PUSH 0
+    070: SWAP
+    072: ASSIGN
+    074: PUSH 0
+    080: PUSH 1
+    086: ASSIGN
+    088: SH_LOCALDELETE <dummy : Getの戻り値>
+    094: POP
+    096: RETURN
+    098: ENDFUNC f
+    |}]
+
+let%expect_test "v12 temporary of new" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    class C { public: int n; };
+    void g(ref C c) {}
+    void f() { g(new C); }
+  |};
+  [%expect
+    {|
+    014: FUNC f
+    020: PUSHLOCALPAGE
+    022: PUSH 0
+    028: REF
+    030: DELETE
+    032: PUSHLOCALPAGE
+    034: PUSH 0
+    040: NEW struct(0), -1
+    050: ASSIGN
+    052: CALLFUNC g
+    058: PUSHLOCALPAGE
+    060: PUSH 0
+    066: DUP2
+    068: REF
+    070: DELETE
+    072: PUSH -1
+    078: ASSIGN
+    080: POP
+    082: RETURN
+    084: ENDFUNC f
+    |}]
+
+let%expect_test "v12 temporary object at the left of a dot" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    class C { public: int n; };
+    C Make() { C c; return c; }
+    int f() { return Make().n; }
+  |};
+  [%expect
+    {|
+    068: FUNC f
+    074: CALLFUNC Make
+    080: PUSHLOCALPAGE
+    082: PUSH 0
+    088: REF
+    090: DELETE
+    092: PUSHLOCALPAGE
+    094: SWAP
+    096: PUSH 0
+    102: SWAP
+    104: ASSIGN
+    106: PUSH 0
+    112: REF
+    114: RETURN
+    116: PUSH 0
+    122: RETURN
+    124: ENDFUNC f
+    |}]
+
+let%expect_test "v12 temporary objects of reference arguments" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    void g(ref string s) {}
+    void f(bool b, string a) {
+      g("x");
+      g(b ? a : a + "y");
+    }
+  |};
+  [%expect
+    {|
+    014: FUNC f
+    020: S_PUSH "x"
+    026: PUSHLOCALPAGE
+    028: PUSH 2
+    034: REF
+    036: DELETE
+    038: PUSHLOCALPAGE
+    040: SWAP
+    042: PUSH 2
+    048: SWAP
+    050: ASSIGN
+    052: CALLFUNC g
+    058: PUSHLOCALPAGE
+    060: PUSH 2
+    066: DUP2
+    068: REF
+    070: DELETE
+    072: PUSH -1
+    078: ASSIGN
+    080: POP
+    082: PUSHLOCALPAGE
+    084: PUSH 0
+    090: REF
+    092: IFZ 114
+    098: PUSHLOCALPAGE
+    100: PUSH 1
+    106: REF
+    108: JUMP 160
+    114: PUSHLOCALPAGE
+    116: PUSH 1
+    122: REF
+    124: A_REF
+    126: S_PUSH "y"
+    132: S_ADD
+    134: PUSHLOCALPAGE
+    136: PUSH 3
+    142: REF
+    144: DELETE
+    146: PUSHLOCALPAGE
+    148: SWAP
+    150: PUSH 3
+    156: SWAP
+    158: ASSIGN
+    160: CALLFUNC g
+    166: PUSHLOCALPAGE
+    168: PUSH 3
+    174: DUP2
+    176: REF
+    178: DELETE
+    180: PUSH -1
+    186: ASSIGN
+    188: POP
+    190: RETURN
+    192: ENDFUNC f
+    |}]
+
+let%expect_test "v12 temporary of a value for a reference to a scalar" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    void g(ref int r) {}
+    void f(int a) {
+      g(a + 1);
+      g(a);
+    }
+  |};
+  [%expect
+    {|
+    014: FUNC f
+    020: PUSHLOCALPAGE
+    022: PUSH 0
+    028: REF
+    030: PUSH 1
+    036: ADD
+    038: PUSHLOCALPAGE
+    040: SWAP
+    042: PUSH 1
+    048: SWAP
+    050: ASSIGN
+    052: POP
+    054: PUSHLOCALPAGE
+    056: PUSH 1
+    062: CALLFUNC g
+    068: PUSHLOCALPAGE
+    070: PUSH 0
+    076: CALLFUNC g
+    082: RETURN
+    084: ENDFUNC f
+    |}]
+
+let%expect_test "v12 temporary objects of reference assignments" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    string Make() { return ""; }
+    ref string f() {
+      ref string r = Make();
+      r <- Make();
+      return Make();
+    }
+  |};
+  [%expect
+    {|
+    028: FUNC f
+    034: PUSHLOCALPAGE
+    036: PUSH 0
+    042: DUP2
+    044: REF
+    046: DELETE
+    048: CALLFUNC Make
+    054: PUSHLOCALPAGE
+    056: PUSH 1
+    062: REF
+    064: DELETE
+    066: PUSHLOCALPAGE
+    068: SWAP
+    070: PUSH 1
+    076: SWAP
+    078: ASSIGN
+    080: ASSIGN
+    082: SP_INC
+    084: PUSHLOCALPAGE
+    086: PUSH 1
+    092: DUP2
+    094: REF
+    096: DELETE
+    098: PUSH -1
+    104: ASSIGN
+    106: POP
+    108: PUSHLOCALPAGE
+    110: PUSH 0
+    116: DUP2
+    118: REF
+    120: CALLFUNC Make
+    126: PUSHLOCALPAGE
+    128: PUSH 2
+    134: REF
+    136: DELETE
+    138: PUSHLOCALPAGE
+    140: SWAP
+    142: PUSH 2
+    148: SWAP
+    150: ASSIGN
+    152: SWAP
+    154: DELETE
+    156: ASSIGN
+    158: SP_INC
+    160: PUSHLOCALPAGE
+    162: PUSH 2
+    168: DUP2
+    170: REF
+    172: DELETE
+    174: PUSH -1
+    180: ASSIGN
+    182: POP
+    184: CALLFUNC Make
+    190: PUSHLOCALPAGE
+    192: PUSH 3
+    198: REF
+    200: DELETE
+    202: PUSHLOCALPAGE
+    204: SWAP
+    206: PUSH 3
+    212: SWAP
+    214: ASSIGN
+    216: DUP
+    218: SP_INC
+    220: RETURN
+    222: PUSH -1
+    228: RETURN
+    230: ENDFUNC f
+    |}]
+
+let%expect_test "v12 copy of the initializer of a struct variable" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    {|
+    class C { public: int n; };
+    void f(C c) { C d = c; }
+  |};
+  [%expect
+    {|
+    000: FUNC f
+    006: PUSHLOCALPAGE
+    008: PUSH 1
+    014: DUP2
+    016: REF
+    018: DELETE
+    020: DUP2
+    022: NEW struct(0), -1
+    032: ASSIGN
+    034: POP
+    036: REF
+    038: PUSHLOCALPAGE
+    040: PUSH 0
+    046: REF
+    048: A_REF
+    050: SR_ASSIGN
+    052: DELETE
+    054: RETURN
+    056: ENDFUNC f
+    |}]
+
+let%expect_test "v12 release of local variables" =
+  compile_test ~ain_version:(12, 0)
+    ~hlls:[ ("Array.hll", "void Free(ref array<hll_param> self);") ]
+    ~print:(print_function "f")
+    {|
+    class C { public: int n; };
+    void f(ref C p) {
+      for (int i = 0; i < 2; i++) {
+        C s;
+        ref C r = p;
+        array<int> a;
+        if (i == 0) continue;
+        if (i == 1) break;
+      }
+      C t;
+    }
+  |};
+  [%expect
+    {|
+    000: FUNC f
+    006: PUSHLOCALPAGE
+    008: PUSH 1
+    014: PUSH 0
+    020: ASSIGN
+    022: POP
+    024: PUSHLOCALPAGE
+    026: PUSH 1
+    032: REF
+    034: PUSH 2
+    040: LT
+    042: IFZ 466
+    048: JUMP 86
+    054: PUSHLOCALPAGE
+    056: PUSH 1
+    062: DUP2
+    064: REF
+    066: DUP_X2
+    068: POP
+    070: INC
+    072: POP
+    074: JUMP 24
+    080: JUMP 24
+    086: PUSHLOCALPAGE
+    088: PUSH 2
+    094: DUP2
+    096: REF
+    098: DELETE
+    100: DUP2
+    102: NEW struct(0), -1
+    112: ASSIGN
+    114: POP
+    116: POP
+    118: POP
+    120: PUSHLOCALPAGE
+    122: PUSH 3
+    128: DUP2
+    130: REF
+    132: DELETE
+    134: PUSHLOCALPAGE
+    136: PUSH 0
+    142: REF
+    144: ASSIGN
+    146: SP_INC
+    148: PUSHLOCALPAGE
+    150: PUSH 4
+    156: REF
+    158: CALLHLL library(0), library_function(0), 10
+    172: PUSHLOCALPAGE
+    174: PUSH 1
+    180: REF
+    182: PUSH 0
+    188: EQUALE
+    190: IFNZ 202
+    196: JUMP 280
+    202: PUSHLOCALPAGE
+    204: PUSH 4
+    210: REF
+    212: CALLHLL library(0), library_function(0), 10
+    226: PUSHLOCALPAGE
+    228: PUSH 3
+    234: DUP2
+    236: REF
+    238: DELETE
+    240: PUSH -1
+    246: ASSIGN
+    248: POP
+    250: PUSHLOCALPAGE
+    252: PUSH 2
+    258: DUP2
+    260: REF
+    262: DELETE
+    264: PUSH -1
+    270: ASSIGN
+    272: POP
+    274: JUMP 54
+    280: PUSHLOCALPAGE
+    282: PUSH 1
+    288: REF
+    290: PUSH 1
+    296: EQUALE
+    298: IFNZ 310
+    304: JUMP 388
+    310: PUSHLOCALPAGE
+    312: PUSH 4
+    318: REF
+    320: CALLHLL library(0), library_function(0), 10
+    334: PUSHLOCALPAGE
+    336: PUSH 3
+    342: DUP2
+    344: REF
+    346: DELETE
+    348: PUSH -1
+    354: ASSIGN
+    356: POP
+    358: PUSHLOCALPAGE
+    360: PUSH 2
+    366: DUP2
+    368: REF
+    370: DELETE
+    372: PUSH -1
+    378: ASSIGN
+    380: POP
+    382: JUMP 466
+    388: PUSHLOCALPAGE
+    390: PUSH 4
+    396: REF
+    398: CALLHLL library(0), library_function(0), 10
+    412: PUSHLOCALPAGE
+    414: PUSH 3
+    420: DUP2
+    422: REF
+    424: DELETE
+    426: PUSH -1
+    432: ASSIGN
+    434: POP
+    436: PUSHLOCALPAGE
+    438: PUSH 2
+    444: DUP2
+    446: REF
+    448: DELETE
+    450: PUSH -1
+    456: ASSIGN
+    458: POP
+    460: JUMP 54
+    466: PUSHLOCALPAGE
+    468: PUSH 5
+    474: DUP2
+    476: REF
+    478: DELETE
+    480: DUP2
+    482: NEW struct(0), -1
+    492: ASSIGN
+    494: POP
+    496: POP
+    498: POP
+    500: RETURN
+    502: ENDFUNC f
     |}]

@@ -1,0 +1,4 @@
+int g_Count;
+string g_Name;
+CPoint g_Point;
+ref CPoint g_Ref;

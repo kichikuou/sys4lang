@@ -1,0 +1,21 @@
+class CPoint {
+public:
+	int X;
+	int Y;
+	string Name;
+	ref CPoint Next;
+
+	CPoint();
+	void Set(int X, int Y);
+	int Sum();
+	ref CPoint Self();
+	CPoint Copy();
+	void Link(ref CPoint Next);
+};
+
+class SPair {
+public:
+	int A;
+	float B;
+};
+

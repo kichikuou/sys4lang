@@ -982,7 +982,7 @@ class jaf_compiler ctx debug_info =
     method compile_block (stmts : statement list) =
       self#start_scope;
       List.iter stmts ~f:self#compile_statement;
-      self#end_scope
+      self#end_scope ()
 
     (** Emit the code for a default return value. *)
     method compile_default_return (t : jaf_type) decl =
