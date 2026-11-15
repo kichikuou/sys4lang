@@ -711,16 +711,19 @@ let resolve_hll ctx decls =
   (new hll_type_resolve_visitor)#visit_toplevel decls;
   resolve ctx decls
 
-(* The object that a variable of the class [s] gets without an initializer is
-   made by the constructor without parameters. *)
+(* True if the class has constructors and all of them have parameters. An
+   object of such a class is not made without arguments. *)
+let needs_constructor_arguments ctx class_name =
+  let constructors = find_functions ctx (class_name ^ "@0") in
+  (not (List.is_empty constructors))
+  && List.for_all constructors ~f:(fun f -> not (List.is_empty f.params))
+
+(* The object that a variable of a class gets without an initializer is made
+   by the constructor without parameters. *)
 let check_default_constructor ctx (v : variable) =
   match (v.type_spec.ty, v.initval) with
   | Struct (name, _), None ->
-      let constructors = find_functions ctx (name ^ "@0") in
-      if
-        (not (List.is_empty constructors))
-        && List.for_all constructors ~f:(fun f -> not (List.is_empty f.params))
-      then
+      if needs_constructor_arguments ctx name then
         compile_error
           (name ^ " has no constructor without parameters")
           (ASTVariable v)

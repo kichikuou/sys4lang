@@ -1357,3 +1357,372 @@ let%expect_test "member initializers" =
         2 |       class C { public: int P { get; set; } = 1; };
                                     ^^^^^^^^^^^^^^^^^^^^^^^^
     |}]
+
+(* The tests of AIN v11 have errors, so that the compiler stops after type
+   analysis. *)
+let v11_test ?(hlls = []) input =
+  let ctx = Jaf.create_context (Ain.create 11 0) in
+  let sources =
+    List.map (fun (name, _) -> Pje.Hll (name ^ ".hll", name)) hlls
+    @ [ Pje.Jaf "-" ]
+  in
+  let read_file file =
+    match List.assoc_opt (Filename.remove_extension file) hlls with
+    | Some hll -> hll
+    | None -> input
+  in
+  try
+    Compile.compile ctx sources (DebugInfo.create ()) read_file;
+    Stdio.print_endline "ok"
+  with CompileError.Compile_error e ->
+    CompileError.print_error e (fun file ->
+        if String.equal file "-" then Some input else None)
+
+let%expect_test "property accessors" =
+  v11_test
+    {|
+    class C {
+    public:
+      int R { get { return 1; } }
+      int W { set { } }
+      ref int Ref { get { return m; } set { } }
+      float F { get { return 1.0; } set { } }
+      delegate_t D { get { return d; } set { } }
+      int m;
+      delegate_t d;
+    };
+    delegate void delegate_t();
+    void f(ref C c, int n) {
+      c.R = 1;
+      n = c.W;
+      c.W += 1;
+      c.Ref = n;
+      c.Ref += 1;
+      c.Ref++;
+      c.R <- n;
+      c.W++;
+      ++c.F;
+      c.F %= 2;
+      c.D += NULL;
+      c.Ref <- n;
+      c.F += 1;
+      ++c.m;
+    }
+  |};
+  [%expect
+    {|
+    -:14:7-14: No set accessor: R
+       14 |       c.R = 1;
+                  ^^^^^^^
+    -:15:11-14: No get accessor: W
+       15 |       n = c.W;
+                      ^^^
+    -:16:7-15: No get accessor: W
+       16 |       c.W += 1;
+                  ^^^^^^^^
+    -:17:7-16: Use <- to assign to a ref property.
+       17 |       c.Ref = n;
+                  ^^^^^^^^^
+    -:18:7-17: Compound assignment to a ref property is not supported
+       18 |       c.Ref += 1;
+                  ^^^^^^^^^^
+    -:19:7-14: Increment and decrement of a ref property are not supported
+       19 |       c.Ref++;
+                  ^^^^^^^
+    -:20:7-16: The left side of <- is not a ref property.
+       20 |       c.R <- n;
+                  ^^^^^^^^^
+    -:21:7-12: Postfix increment and decrement of a property are not supported
+       21 |       c.W++;
+                  ^^^^^
+    -:22:9-12: Type error: expected int; got float
+       22 |       ++c.F;
+                    ^^^
+    -:23:7-10: Type error: expected int; got float
+       23 |       c.F %= 2;
+                  ^^^
+    -:24:7-18: Compound assignment to a property is not supported
+       24 |       c.D += NULL;
+                  ^^^^^^^^^^^
+    |}]
+
+let%expect_test "events" =
+  v11_test
+    {|
+    delegate void handler();
+    void on_event() {}
+    class C {
+    public:
+      event handler Plain;
+      event handler Auto { add; remove; }
+      event handler Custom { add { d += value; } remove { d -= value; } }
+      handler d;
+    };
+    void f(ref C c) {
+      c.Plain = &on_event;
+      c.Auto += &on_event;
+      c.Auto();
+      c.Auto = &on_event;
+      handler h = c.Auto;
+      c.Custom();
+      c.Auto *= 2;
+    }
+  |};
+  [%expect
+    {|
+    -:15:7-25: No set accessor: Auto
+       15 |       c.Auto = &on_event;
+                  ^^^^^^^^^^^^^^^^^^
+    -:16:19-25: No get accessor: Auto
+       16 |       handler h = c.Auto;
+                              ^^^^^^
+    -:17:7-15: No get accessor: Custom
+       17 |       c.Custom();
+                  ^^^^^^^^
+    -:18:7-18: No set accessor: Auto
+       18 |       c.Auto *= 2;
+                  ^^^^^^^^^^^
+    |}]
+
+let%expect_test "overload resolution" =
+  v11_test
+    {|
+    struct S { int n; };
+    void put(int n) {}
+    void put(float x) {}
+    void put(string s) {}
+    void mix(int a, float b) {}
+    void mix(float a, int b) {}
+    void f(S s) {
+      put(1);
+      put(1.5);
+      put("a");
+      mix(1, 2.0);
+      mix(1, 2);
+      put(s);
+      put();
+    }
+  |};
+  [%expect
+    {|
+    -:13:7-16: Ambiguous call of mix
+       13 |       mix(1, 2);
+                  ^^^^^^^^^
+    -:14:7-13: No matching overload of put
+       14 |       put(s);
+                  ^^^^^^
+    -:15:7-12: No matching overload of put
+       15 |       put();
+                  ^^^^^
+    |}]
+
+let%expect_test "null conditional operators" =
+  v11_test
+    {|
+    delegate void handler();
+    struct S { int n; string s; ref S next; handler h; void M() {} };
+    void take(ref int r) {}
+    void f(ref S r, S v, int k, bool c) {
+      int a = r?.n ?? 0;
+      ref S x = r?.next?.next;
+      r?.M();
+      r?.n = 1;
+      r?.next <- v;
+      take(r?.n);
+      bool none = r?.n === NULL;
+      a = v?.n ?? 0;
+      a = k ?? 0;
+      a = r?.n ?? NULL;
+      a = r?.n;
+      a = (c ? r?.n : r?.n) ?? 0;
+      a = r?.h.Numof() ?? 0;
+      r?.h();
+      take(r?.s);
+    }
+  |};
+  [%expect
+    {|
+    -:13:11-12: the object of ?. cannot be null
+       13 |       a = v?.n ?? 0;
+                      ^
+    -:14:11-12: the left operand of ?? cannot be null
+       14 |       a = k ?? 0;
+                      ^
+    -:15:19-23: the default value of an option cannot be NULL
+       15 |       a = r?.n ?? NULL;
+                              ^^^^
+    -:16:11-15: Type error: expected int; got option<int>
+       16 |       a = r?.n;
+                      ^^^^
+    -:17:16-20: option<int> cannot be used here
+       17 |       a = (c ? r?.n : r?.n) ?? 0;
+                           ^^^^
+    -:18:11-23: Numof cannot be called in a ?. chain
+       18 |       a = r?.h.Numof() ?? 0;
+                      ^^^^^^^^^^^^
+    -:19:7-13: h cannot be called in a ?. chain
+       19 |       r?.h();
+                  ^^^^^^
+    -:20:12-16: Type error: expected ref int; got option<string>
+       20 |       take(r?.s);
+                       ^^^^
+    |}]
+
+let%expect_test "lambda" =
+  v11_test
+    {|
+    delegate int int_func();
+    class C {
+    public:
+      int m;
+      void M();
+    };
+    void C::M() {
+      int local;
+      int_func f = () => int { return m + local; };
+      int_func g = () => int {
+        int_func h = () => int { return local + undefined; };
+        return 0;
+      };
+    }
+    void f() {
+      int n = (() => int { return 1; })();
+      int_func g = () => int { return m; };
+      int_func h = () => void {};
+    }
+  |};
+  [%expect
+    {|
+    -:12:49-58: Undefined variable: undefined
+       12 |         int_func h = () => int { return local + undefined; };
+                                                            ^^^^^^^^^
+    -:17:15-40: Type error: expected unknown_functype; got int()
+       17 |       int n = (() => int { return 1; })();
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^
+    -:18:39-40: Undefined variable: m
+       18 |       int_func g = () => int { return m; };
+                                                  ^
+    -:19:20-33: Type error: expected int_func; got void()
+       19 |       int_func h = () => void {};
+                               ^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "foreach and array literal" =
+  v11_test
+    {|
+    struct S { int n; };
+    int sum(ref array<int> a) { return 0; }
+    void f(array<S> items, string s, ref array<int> r) {
+      foreach (item, i : items) { item.n = i; }
+      foreach_r (item : items) { item = i; }
+      foreach (c : s) {}
+      array<float> x = [1, 2.5];
+      array<array<int> > grid = [[1, 2], [3]];
+      sum([4, 5]);
+      array<int> bad = [1, "a"];
+      [1, 2];
+      r <- [1, 2];
+    }
+  |};
+  [%expect
+    {|
+    -:6:41-42: Undefined variable: i
+        6 |       foreach_r (item : items) { item = i; }
+                                                    ^
+    -:7:20-21: Type error: expected array@void; got string
+        7 |       foreach (c : s) {}
+                               ^
+    -:11:28-31: Type error: expected int; got string
+       11 |       array<int> bad = [1, "a"];
+                                       ^^^
+    -:12:7-13: array expression not allowed here
+       12 |       [1, 2];
+                  ^^^^^^
+    -:13:7-19: Not an lvalue: [(int)1, (int)2]
+       13 |       r <- [1, 2];
+                  ^^^^^^^^^^^^
+    |}]
+
+let%expect_test "methods of built-in types" =
+  v11_test
+    ~hlls:
+      [
+        ( "Array",
+          {|
+          void PushBack(ref array<hll_param> self, hll_param Value);
+          ref hll_param At(ref array<hll_param> self, int Index);
+          int Numof(ref array<hll_param> self);
+          int Numof(ref array<hll_param> self, hll_func Func);
+          array<ref hll_param> ShallowCopy(ref array<hll_param> self);
+          |}
+        );
+      ]
+    {|
+    struct S { int n; };
+    bool positive(int n) { return n > 0; }
+    void f(array<S> items, array<int> numbers) {
+      items.At(0).n = 1;
+      numbers.At(0) = numbers.Numof(&positive);
+      array<ref S> refs = items.ShallowCopy();
+      numbers.PushBack("x");
+      numbers.ShallowCopy();
+      numbers.Numof(positive);
+      numbers.NoSuch();
+    }
+  |};
+  [%expect
+    {|
+    -:8:24-27: Type error: expected int; got string
+        8 |       numbers.PushBack("x");
+                                   ^^^
+    -:9:7-28: ShallowCopy returns an array of ref int
+        9 |       numbers.ShallowCopy();
+                  ^^^^^^^^^^^^^^^^^^^^^
+    -:10:21-29: Type error: expected hll_func; got bool(int)
+       10 |       numbers.Numof(positive);
+                                ^^^^^^^^
+    -:11:7-21: Undefined variable: NoSuch
+       11 |       numbers.NoSuch();
+                  ^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "conversions without instructions" =
+  v11_test
+    {|
+    delegate void handler();
+    void on_event() {}
+    class C { public: C(int n) {} };
+    void f(float x, bool b, int n) {
+      bool c = x;
+      float y = b;
+      y = x + b;
+      n = b % 2;
+      handler h = on_event;
+      ref C r = new C(1);
+      r = new C;
+    }
+  |};
+  [%expect
+    {|
+    -:6:16-17: Type error: expected bool; got float
+        6 |       bool c = x;
+                           ^
+    -:7:17-18: Type error: expected float; got bool
+        7 |       float y = b;
+                            ^
+    -:8:15-16: Type error: expected float; got bool
+        8 |       y = x + b;
+                          ^
+    -:9:11-12: Type error: expected int; got bool
+        9 |       n = b % 2;
+                      ^
+    -:10:19-27: Type error: expected handler; got void()
+       10 |       handler h = on_event;
+                              ^^^^^^^^
+    -:11:17-25: new with arguments requires AIN version 12 or later
+       11 |       ref C r = new C(1);
+                            ^^^^^^^^
+    -:12:11-16: C has no constructor without parameters
+       12 |       r = new C;
+                      ^^^^^
+    |}]

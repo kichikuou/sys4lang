@@ -134,6 +134,10 @@ type variable_type = Parameter | LocalVar | GlobalVar | ClassVar
 type ident_type =
   | UnresolvedIdent
   | LocalVariable of variable
+  (* A variable of an enclosing function, in a lambda. The number is the
+     nesting depth from the lambda to that function; the function that
+     contains the lambda is 1. *)
+  | CapturedVariable of int * variable
   | GlobalVariable of variable
   | GlobalConstant of variable
   | FunctionName of string
@@ -146,6 +150,7 @@ and member_type =
   | ClassVariable of variable
   | ClassConst of variable
   | ClassMethod of fundecl
+  | ClassProperty of property
   | HLLFunction of library * string
   | SystemFunction of Bytecode.syscall
   | BuiltinMethod of Bytecode.builtin
@@ -329,6 +334,9 @@ let accessor_kind_to_string = function
   | Postset -> "postset"
   | Post -> "post"
 
+let find_accessor (p : property) (kind : accessor_kind) =
+  List.find p.accessors ~f:(fun a -> Poly.equal a.kind kind)
+
 let make_expr ?(ty = Untyped) ?(loc = dummy_location) node = { ty; node; loc }
 let clone_expr (e : expression) = { e with loc = e.loc }
 
@@ -351,6 +359,17 @@ let is_two_slot_type = function
 (* The number of slots of a variable in a page. *)
 let variable_slots (v : variable) =
   if v.is_interface_decl || is_two_slot_type v.type_spec.ty then 2 else 1
+
+(* The type of the variable as an expression. The element variable of a
+   foreach statement and the parameter of a hook have the type varref<T>, and
+   refer to a value of the type T. A variable declared by "interface x = C(e)"
+   refers to an object of the class C. *)
+let variable_value_type (v : variable) =
+  match v.type_spec.ty with
+  | VarRef ((Ref _ | IFace _) as t) -> t
+  | VarRef t -> Ref t
+  | Struct _ as t when v.is_interface_decl -> Ref t
+  | t -> t
 
 (* The AIN name of the method [name] of the class [class_name]. *)
 let method_mangled_name class_name name =
@@ -645,6 +664,10 @@ class ivisitor =
     val env_stack = Stack.singleton (new environment None)
     val mutable current_struct_name : string option = None
     method env = Stack.top_exn env_stack
+
+    (* The environments of the current function and of the functions that
+       enclose it, innermost first. *)
+    method envs = Stack.to_list env_stack
     method current_struct_name = current_struct_name
 
     method visit_expression (e : expression) =
@@ -742,9 +765,7 @@ class ivisitor =
       | ForEach fe ->
           self#visit_expression fe.container;
           self#env#push;
-          List.iter (fe.elem :: Option.to_list fe.index) ~f:(fun v ->
-              self#env#push_var v;
-              self#visit_variable v);
+          self#visit_foreach_variables fe;
           self#visit_statement fe.body;
           self#env#pop
       | Goto _ -> ()
@@ -765,6 +786,13 @@ class ivisitor =
       | ObjSwap (a, b) ->
           self#visit_expression a;
           self#visit_expression b
+
+    (* Declares the variables of a foreach statement. The container has been
+       visited. *)
+    method visit_foreach_variables (fe : foreach) =
+      List.iter (fe.elem :: Option.to_list fe.index) ~f:(fun v ->
+          self#env#push_var v;
+          self#visit_variable v)
 
     method visit_variable v =
       self#visit_type_specifier v.type_spec;

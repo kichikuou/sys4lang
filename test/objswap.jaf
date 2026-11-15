@@ -15,11 +15,6 @@ int main()
 	assert(f == 2.0);
 	assert(g == 1.0);
 
-	if (0) {
-		ref int ri, rj;
-		ri <=> rj;  // FIXME: this should be compile error
-	}
-
 	string s = "hello", t = "world";
 	s <=> t;
 	assert(s == "world");

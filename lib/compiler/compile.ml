@@ -83,12 +83,16 @@ let layout_pass ctx program =
   let null = Function (Initializers.null_function ()) in
   program @ [ Jaf ("", global @ classes @ [ null ]) ]
 
-(* pass 3: Type checking. Constant evaluation reads expressions of other
-   files, so it runs after the type analysis of all files. *)
+(* pass 3: Type analysis *)
 let type_check_pass ctx program =
   List.iter program ~f:(function
     | Jaf (_, jaf) -> TypeAnalysis.check_types_exn ctx jaf
-    | Hll _ -> ());
+    | Hll _ -> ())
+
+(* pass 4: Constant evaluation and variable allocation. Constant evaluation
+   reads expressions of other files, so it runs after the type analysis of
+   all files. *)
+let allocation_pass ctx program =
   List.iter program ~f:(function
     | Jaf (_, jaf) ->
         ConstEval.evaluate_constant_expressions ctx jaf;
@@ -96,7 +100,7 @@ let type_check_pass ctx program =
         VariableAlloc.allocate_variables ctx jaf
     | Hll _ -> ())
 
-(* pass 4: Code generation *)
+(* pass 5: Code generation *)
 let codegen_pass ctx program debug_info =
   List.iter program ~f:(function
     | Jaf (jaf_name, jaf) ->
@@ -109,4 +113,5 @@ let compile ctx sources debug_info read_file =
   let program = parse_pass ctx sources read_file in
   let program = layout_pass ctx program in
   type_check_pass ctx program;
+  allocation_pass ctx program;
   codegen_pass ctx program debug_info
