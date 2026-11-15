@@ -161,9 +161,8 @@ let set_function_index ctx (f : fundecl) index =
 
 let check_methods_defined ctx (s : structdecl) =
   let has_index f =
-    Option.exists
-      (find_function ctx (mangled_name f))
-      ~f:(fun f -> Option.is_some f.index)
+    Option.exists (function_entry_of ctx f) ~f:(fun e ->
+        Option.is_some (entry_fundecl e).index)
   in
   List.iter s.decls ~f:(function
     | Method f | Constructor f | Destructor f ->

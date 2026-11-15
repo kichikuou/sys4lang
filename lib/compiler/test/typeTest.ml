@@ -436,13 +436,13 @@ let%expect_test "RefAssign operator" =
       struct S {
         int f;
         ref int rf;
-        void f(ref S other);
+        void m(ref S other);
       };
       ref int ref_val() { return NULL; }
       ref S ref_S() { return NULL; }
       int g_i;
       ref int g_ri;
-      void S::f(ref S other) {
+      void S::m(ref S other) {
         int a = 1, b = 2;
         ref int ra = a;
         S s;
@@ -506,13 +506,13 @@ let%expect_test "RefEqual operator" =
       struct S {
         int f;
         ref int rf;
-        void f(ref S other);
+        void m(ref S other);
       };
       ref int ref_int() { return NULL; }
       ref S ref_S() { return NULL; }
       int g_i;
       ref int g_ri;
-      void S::f(ref S other) {
+      void S::m(ref S other) {
         int a = 1, b = 2;
         ref int ra = a;
         S s;
@@ -869,3 +869,135 @@ let%expect_test "stray case" =
     -:9:9-16: switch case outside of switch statement
         9 |         case 2:
                     ^^^^^^^ |}]
+
+let%expect_test "type name declared twice" =
+  type_test {|
+      struct X {};
+      functype void X();
+    |};
+  [%expect
+    {|
+    -:3:7-25: X is already declared
+        3 |       functype void X();
+                  ^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "members of different kinds with the same name" =
+  type_test
+    {|
+      class C {
+        int x;
+        void x() {}
+      };
+    |};
+  [%expect
+    {|
+    -:4:9-20: x is already declared as a member variable
+        4 |         void x() {}
+                    ^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      delegate void D();
+      class C {
+        int P { get; set; }
+        event D P;
+      };
+    |};
+  [%expect
+    {|
+    -:5:9-19: P is already declared as a property
+        5 |         event D P;
+                    ^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      delegate void D();
+      class C {
+        event D E { add; remove; }
+        event D E;
+      };
+    |};
+  [%expect
+    {|
+    -:5:9-19: E is already declared as an event
+        5 |         event D E;
+                    ^^^^^^^^^^
+    |}]
+
+let%expect_test "overloads" =
+  type_test ~ain_version:(11, 0)
+    {|
+      class C {
+        void f(int x);
+        void f(string s);
+      };
+      void C::f(int x) {}
+      void C::f(string s) {}
+      void C::f(float x) {}
+    |};
+  [%expect
+    {|
+    -:8:7-28: Function signature mismatch
+        8 |       void C::f(float x) {}
+                  ^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      void f(int x) {}
+      void f(string s) {}
+      void f(int y) {}
+    |};
+  [%expect
+    {|
+    -:4:7-23: Duplicate function definition
+        4 |       void f(int y) {}
+                  ^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "property before AIN v11" =
+  type_test {|
+      class C {
+        int P { get; set; }
+      };
+    |};
+  [%expect
+    {|
+    -:3:9-28: properties and events require AIN version 11 or later
+        3 |         int P { get; set; }
+                    ^^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "invalid accessors" =
+  let test members =
+    type_test ~ain_version:(11, 0)
+      (Printf.sprintf "delegate void D(); class C { %s };" members)
+  in
+  test "int P { get; add; }";
+  [%expect
+    {|
+    -:1:43-47: invalid accessor: add
+        1 | delegate void D(); class C { int P { get; add; } };
+                                                      ^^^^
+    |}];
+  test "event D E { add; remove; set; }";
+  [%expect
+    {|
+    -:1:55-59: invalid accessor: set
+        1 | delegate void D(); class C { event D E { add; remove; set; } };
+                                                                  ^^^^
+    |}];
+  test "int P { get; get; }";
+  [%expect
+    {|
+    -:1:43-47: duplicate accessor: get
+        1 | delegate void D(); class C { int P { get; get; } };
+                                                      ^^^^
+    |}];
+  test "int P { get; set {} }";
+  [%expect
+    {|
+    -:1:43-49: accessors with a body and accessors without a body in one declaration
+        1 | delegate void D(); class C { int P { get; set {} } };
+                                                      ^^^^^^
+    |}]

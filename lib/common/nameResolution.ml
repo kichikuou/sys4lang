@@ -22,6 +22,7 @@ open Jaf
 type resolved_member =
   | MemberVar of variable
   | MemberFunctions of fundecl list (* the overloads; not empty *)
+  | MemberProp of property
 
 type resolved_name =
   | ResolvedLocal of variable
@@ -41,6 +42,7 @@ let find_member ctx (s : jaf_struct) name =
       match find_functions ctx (method_mangled_name s.name name) with
       | [] -> None
       | fs -> Some (MemberFunctions fs))
+  | Some (MemberProperty p) -> Some (MemberProp p)
   | None -> None
 
 let resolve_global ctx name =

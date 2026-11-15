@@ -544,7 +544,7 @@ int main() { return a; }
     fix2.jaf:1:5-10: duplicate global definition
         1 | int a = 2;
                 ^^^^^
-    fix2.jaf:1:1-20: duplicate struct definition
+    fix2.jaf:1:1-20: C is already declared
         1 | class C { int x; };
             ^^^^^^^^^^^^^^^^^^^
     |}]

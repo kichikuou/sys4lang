@@ -182,16 +182,30 @@ let accessor_kind name loc =
   | "post" -> Post
   | _ -> CompileError.raise ("invalid accessor: " ^ name) loc
 
-(* The signature of an accessor depends on the resolved type of the property,
-   so the function gets its return type and parameters later. *)
-let accessor prop_name kind body loc =
+(* An accessor or a hook of a property of the type [type_spec]. The accessor
+   has the type of the property as it is written, in type specifiers of its
+   own: "get" returns it, and "set", "add" and "remove" take it as the
+   parameter "value". *)
+let accessor (type_spec : type_specifier) prop_name kind body loc =
+  let own_type () = { type_spec with ty = type_spec.ty } in
+  let void = implicit_void (fst loc) in
+  let return, params =
+    match kind with
+    | Get -> (own_type (), [])
+    | Set | Add | Remove ->
+        ( void,
+          [
+            vardecl Parameter false (own_type ())
+              { name = "value"; loc; dims = []; initval = None };
+          ] )
+    | Preset | Postset | Post -> (void, [])
+  in
   {
     kind;
     func =
-      func loc
-        (implicit_void (fst loc))
+      func loc return
         (prop_name ^ "::" ^ accessor_kind_to_string kind)
-        [] body;
+        params body;
     is_auto = Option.is_none body;
   }
 
@@ -202,13 +216,13 @@ let is_hook (a : accessor) = match a.kind with Preset | Postset | Post -> true |
    add and remove accessors even if the source omits them. *)
 let property loc ?name2 ?initval ~is_event type_spec name accessors =
   let accessors =
-    List.map (fun (kind, body, loc) -> accessor name kind body loc) accessors
+    List.map (fun (kind, body, loc) -> accessor type_spec name kind body loc) accessors
   in
   let has kind = List.exists (fun (a : accessor) -> a.kind = kind) accessors in
   let implied =
     if is_event && has Post then
       List.filter_map
-        (fun kind -> if has kind then None else Some (accessor name kind None loc))
+        (fun kind -> if has kind then None else Some (accessor type_spec name kind None loc))
         [ Add; Remove ]
     else []
   in
@@ -242,7 +256,7 @@ let interface_property loc ~is_event type_spec name accessors =
     is_event;
     type_spec;
     accessors =
-      List.map (fun (kind, body, loc) -> accessor name kind body loc) accessors;
+      List.map (fun (kind, body, loc) -> accessor type_spec name kind body loc) accessors;
     backing_field = None;
     is_private = false;
     loc;

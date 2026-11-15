@@ -46,7 +46,9 @@ let inherit_declaration (decl : fundecl) (def : fundecl) =
   List.iter2_exn def.params decl.params ~f:(fun p d -> p.initval <- d.initval);
   def.is_private <- decl.is_private
 
-let register_function ctx (f : fundecl) =
+(* Registers [f]. A function whose signature differs from the registered
+   functions of the same name is a new overload if [can_overload] is true. *)
+let register_function ?(can_overload = true) ctx (f : fundecl) =
   let name = mangled_name f in
   let node = ASTDeclaration (Function f) in
   let entries = Hashtbl.find_multi ctx.functions name in
@@ -55,9 +57,12 @@ let register_function ctx (f : fundecl) =
   in
   match (entry, f.body) with
   | None, _ ->
-      if not (List.is_empty entries) then
-        compile_error "Function signature mismatch" node;
-      Hashtbl.set ctx.functions ~key:name ~data:[ new_function_entry f ]
+      if
+        (not (List.is_empty entries))
+        && not (can_overload && ctx.version >= 1100)
+      then compile_error "Function signature mismatch" node;
+      Hashtbl.set ctx.functions ~key:name
+        ~data:(entries @ [ new_function_entry f ])
   | Some { def = Some _; _ }, Some _ ->
       compile_error "Duplicate function definition" node
   | Some ({ def = None; decl } as entry), Some _ ->
@@ -82,13 +87,69 @@ let register_global ctx decl (g : variable) =
       compile_error "duplicate global definition" (ASTDeclaration decl)
   | `Ok -> ()
 
-(* A member variable hides a method of the same name. *)
-let add_method_member (s : jaf_struct) name =
-  Hashtbl.add s.members ~key:name ~data:MemberMethod |> ignore
+(* A type name is declared once, whatever the kinds of the types are. *)
+let check_type_name ctx name node =
+  if
+    Hashtbl.mem ctx.structs name
+    || Hashtbl.mem ctx.functypes name
+    || Hashtbl.mem ctx.delegates name
+  then compile_error (name ^ " is already declared") node
+
+let member_kind_name = function
+  | MemberVariable { is_const = true; _ } -> "a constant"
+  | MemberVariable _ -> "a member variable"
+  | MemberMethod -> "a method"
+  | MemberProperty { is_event = true; _ } -> "an event"
+  | MemberProperty _ -> "a property"
+
+(* Adds the member [name] to the class. Only the overloads of a method share a
+   name. *)
+let add_member (s : jaf_struct) name member node =
+  match (Hashtbl.find s.members name, member) with
+  | None, _ -> Hashtbl.set s.members ~key:name ~data:member
+  | Some MemberMethod, MemberMethod -> ()
+  | Some (MemberVariable _), MemberVariable _ ->
+      compile_error "duplicate member variable declaration" node
+  | Some m, _ ->
+      compile_error
+        (Printf.sprintf "%s is already declared as %s" name (member_kind_name m))
+        node
+
+let is_hook (a : accessor) =
+  match a.kind with
+  | Preset | Postset | Post -> true
+  | Get | Set | Add | Remove -> false
+
+(* The rules of a property or event declaration that the syntax does not
+   enforce. *)
+let check_property ctx (p : property) =
+  if ctx.version < 1100 then
+    compile_error "properties and events require AIN version 11 or later"
+      (ASTStructDecl (Property p));
+  let kinds = Hash_set.Poly.create () in
+  List.iter p.accessors ~f:(fun a ->
+      let node = ASTDeclaration (Function a.func) in
+      let name = accessor_kind_to_string a.kind in
+      (match (a.kind, p.is_event) with
+      | (Get | Set), false | (Add | Remove), true -> ()
+      | (Preset | Postset), false | Post, true ->
+          compile_error "hooks not yet supported" node
+      | _ -> compile_error ("invalid accessor: " ^ name) node);
+      match Hash_set.strict_add kinds a.kind with
+      | Ok () -> ()
+      | Error _ -> compile_error ("duplicate accessor: " ^ name) node);
+  match List.filter p.accessors ~f:(fun a -> not (is_hook a)) with
+  | [] -> ()
+  | first :: rest ->
+      List.iter rest ~f:(fun a ->
+          if Bool.(a.is_auto <> first.is_auto) then
+            compile_error
+              "accessors with a body and accessors without a body in one \
+               declaration"
+              (ASTDeclaration (Function a.func)))
 
 let register_struct ctx (s : structdecl) =
-  if Hashtbl.mem ctx.structs s.name then
-    compile_error "duplicate struct definition" (ASTDeclaration (StructDef s));
+  check_type_name ctx s.name (ASTDeclaration (StructDef s));
   let unqualified_name = snd (Util.parse_qualified_name s.name) in
   let index = number_of_name ctx.struct_numbers s.name in
   let jaf_s = new_jaf_struct s.name s.loc index in
@@ -102,32 +163,31 @@ let register_struct ctx (s : structdecl) =
   in
   let register_variable (v : variable) =
     v.is_private <- !in_private;
-    match Hashtbl.find jaf_s.members v.name with
-    | Some (MemberVariable _) ->
-        compile_error "duplicate member variable declaration" (ASTVariable v)
-    | Some MemberMethod | None ->
-        Hashtbl.set jaf_s.members ~key:v.name ~data:(MemberVariable v)
+    add_member jaf_s v.name (MemberVariable v) (ASTVariable v)
   in
-  List.iter s.decls ~f:(function
-    | AccessSpecifier Public -> in_private := false
-    | AccessSpecifier Private -> in_private := true
-    | Constructor f ->
-        if not (String.equal f.name unqualified_name) then
-          compile_error "constructor name doesn't match struct name"
-            (ASTDeclaration (Function f));
-        register_method f
-    | Destructor f ->
-        if not (String.equal f.name ("~" ^ unqualified_name)) then
-          compile_error "destructor name doesn't match struct name"
-            (ASTDeclaration (Function f));
-        register_method f
-    | Method f ->
-        add_method_member jaf_s f.name;
-        register_method f
-    | MemberDecl ds -> List.iter ds.vars ~f:register_variable
-    | Property p ->
-        compile_error "properties not yet supported"
-          (ASTStructDecl (Property p)))
+  List.iter s.decls ~f:(fun decl ->
+      match decl with
+      | AccessSpecifier Public -> in_private := false
+      | AccessSpecifier Private -> in_private := true
+      | Constructor f ->
+          if not (String.equal f.name unqualified_name) then
+            compile_error "constructor name doesn't match struct name"
+              (ASTDeclaration (Function f));
+          register_method f
+      | Destructor f ->
+          if not (String.equal f.name ("~" ^ unqualified_name)) then
+            compile_error "destructor name doesn't match struct name"
+              (ASTDeclaration (Function f));
+          register_method f
+      | Method f ->
+          add_member jaf_s f.name MemberMethod (ASTStructDecl decl);
+          register_method f
+      | MemberDecl ds -> List.iter ds.vars ~f:register_variable
+      | Property p ->
+          check_property ctx p;
+          p.is_private <- !in_private;
+          add_member jaf_s p.name (MemberProperty p) (ASTStructDecl decl);
+          List.iter p.accessors ~f:(fun a -> register_method a.func))
 
 let register_declaration ctx decl =
   match decl with
@@ -141,34 +201,36 @@ let register_declaration ctx decl =
   | Function ({ class_name = Some class_name; _ } as f) ->
       (* A generated method. *)
       Option.iter (Hashtbl.find ctx.structs class_name) ~f:(fun s ->
-          add_method_member s f.name);
+          add_member s f.name MemberMethod (ASTDeclaration decl));
       register_function ctx f
-  | Function f ->
-      (* An out-of-class definition of a method. *)
-      (match Util.parse_qualified_name f.name with
-      | None, _ -> ()
-      | Some qual, name -> (
-          match Hashtbl.find ctx.structs qual with
-          | None -> ()
-          | Some s ->
-              f.name <- name;
-              f.class_name <- Some qual;
-              f.class_index <- Some s.index;
-              if not (Hashtbl.mem ctx.functions (mangled_name f)) then
-                compile_error
-                  (f.name ^ " is not declared in class " ^ qual)
-                  (ASTDeclaration decl)));
-      register_function ctx f
-  | FuncTypeDef f -> (
-      match Hashtbl.add ctx.functypes ~key:f.name ~data:f with
-      | `Duplicate ->
-          compile_error "duplicate functype definition" (ASTDeclaration decl)
-      | `Ok -> f.index <- Some (number_of_name ctx.functype_numbers f.name))
-  | DelegateDef f -> (
-      match Hashtbl.add ctx.delegates ~key:f.name ~data:f with
-      | `Duplicate ->
-          compile_error "duplicate delegate definition" (ASTDeclaration decl)
-      | `Ok -> f.index <- Some (number_of_name ctx.delegate_numbers f.name))
+  | Function f -> (
+      (* A definition of a method outside of its class defines a method that
+         the class declares. *)
+      let class_of_method =
+        match Util.parse_qualified_name f.name with
+        | None, _ -> None
+        | Some qual, name ->
+            Option.map (Hashtbl.find ctx.structs qual) ~f:(fun s -> (s, name))
+      in
+      match class_of_method with
+      | None -> register_function ctx f
+      | Some (s, name) ->
+          f.name <- name;
+          f.class_name <- Some s.name;
+          f.class_index <- Some s.index;
+          if not (Hashtbl.mem ctx.functions (mangled_name f)) then
+            compile_error
+              (f.name ^ " is not declared in class " ^ s.name)
+              (ASTDeclaration decl);
+          register_function ~can_overload:false ctx f)
+  | FuncTypeDef f ->
+      check_type_name ctx f.name (ASTDeclaration decl);
+      Hashtbl.add_exn ctx.functypes ~key:f.name ~data:f;
+      f.index <- Some (number_of_name ctx.functype_numbers f.name)
+  | DelegateDef f ->
+      check_type_name ctx f.name (ASTDeclaration decl);
+      Hashtbl.add_exn ctx.delegates ~key:f.name ~data:f;
+      f.index <- Some (number_of_name ctx.delegate_numbers f.name)
   | StructDef s -> register_struct ctx s
   | InterfaceDef _ ->
       compile_error "interfaces not yet supported" (ASTDeclaration decl)
@@ -213,7 +275,9 @@ let unregister_declaration ctx decl =
       | _ -> ());
       List.iter s.decls ~f:(function
         | Constructor f | Destructor f | Method f -> unregister_function ctx f
-        | AccessSpecifier _ | MemberDecl _ | Property _ -> ())
+        | Property p ->
+            List.iter p.accessors ~f:(fun a -> unregister_function ctx a.func)
+        | AccessSpecifier _ | MemberDecl _ -> ())
   | InterfaceDef _ | Enum _ -> ()
 
 let unregister ctx decls = List.iter decls ~f:(unregister_declaration ctx)
@@ -276,6 +340,22 @@ class type_resolve_visitor ctx =
          | None -> ());
       super#visit_fundecl decl
 
+    (* An accessor takes and returns an object by reference, whether the
+       property is declared with ref or not. *)
+    method! visit_property p =
+      super#visit_property p;
+      let by_reference (ts : type_specifier) =
+        match ts.ty with
+        | Struct _ | Array _ | Delegate _ -> ts.ty <- Ref ts.ty
+        | _ -> ()
+      in
+      List.iter p.accessors ~f:(fun a ->
+          match a.kind with
+          | Get -> by_reference a.func.return
+          | Set ->
+              List.iter a.func.params ~f:(fun v -> by_reference v.type_spec)
+          | Add | Remove | Preset | Postset | Post -> ())
+
     method! visit_declaration decl =
       (match decl with
       | Enum _ ->
@@ -307,16 +387,20 @@ let check_builtin_params builtin_type =
                  (jaf_type_to_string builtin_type))
               (ASTVariable param))
 
+(* The functions of a library with the same name are overloads, and have
+   different signatures. *)
 let check_library ctx import_name (functions : fundecl list) =
-  (match
-     List.find_a_dup functions ~compare:(fun a b ->
-         String.compare a.name b.name)
-   with
-  | Some f ->
-      compile_error
-        ("Duplicate HLL function: " ^ f.name)
-        (ASTDeclaration (Function f))
-  | None -> ());
+  let seen = Hashtbl.create (module String) in
+  List.iter functions ~f:(fun f ->
+      let overloads = Hashtbl.find_multi seen f.name in
+      if
+        List.exists overloads ~f:(same_signature f)
+        || ((not (List.is_empty overloads)) && ctx.version < 1100)
+      then
+        compile_error
+          ("Duplicate HLL function: " ^ f.name)
+          (ASTDeclaration (Function f));
+      Hashtbl.add_multi seen ~key:f.name ~data:f);
   if ctx.version >= 800 then
     match import_name with
     | "Int" -> check_builtin_params Int functions

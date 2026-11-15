@@ -110,7 +110,8 @@ let replace_declarations project extras =
       | StructDef s -> (
           match Hashtbl.add ext_structs ~key:s.name ~data:e with
           | `Duplicate ->
-              compile_error "duplicate struct definition"
+              compile_error
+                (s.name ^ " is already declared")
                 (ASTDeclaration e.decl)
           | `Ok -> ())
       | Function fd ->

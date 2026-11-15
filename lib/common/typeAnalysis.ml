@@ -43,6 +43,8 @@ class type_analyze_visitor ctx =
           let f = List.hd_exn fs in
           expr.node <- Member (obj, name, ClassMethod f);
           expr.ty <- TyMethod (ft_of_fundecl f)
+      | MemberProp _ ->
+          compile_error "properties not yet supported" (ASTExpression expr)
 
     (* Checks the arguments of a call of the function [name], and returns
        them with the default values of the omitted arguments. *)
@@ -117,7 +119,7 @@ class type_analyze_visitor ctx =
               | Some (MemberVar v) ->
                   expr.node <- MemberAddr (sname, v);
                   expr.ty <- MemberPtr (sname, v.type_spec.ty)
-              | Some (MemberFunctions _) | None ->
+              | Some (MemberFunctions _ | MemberProp _) | None ->
                   undefined_variable_error
                     (sname ^ "::" ^ name)
                     (ASTExpression expr)))
@@ -281,6 +283,7 @@ class type_analyze_visitor ctx =
                 match m with
                 | MemberVar v -> v.is_private
                 | MemberFunctions fs -> (List.hd_exn fs).is_private
+                | MemberProp p -> p.is_private
               in
               if is_private then access_check ();
               self#set_member expr obj name m

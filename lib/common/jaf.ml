@@ -428,7 +428,10 @@ let ast_node_pos = function
 
 (* A member of a class, by its name. The overloads of a method are in the
    function table of the context. *)
-type member = MemberVariable of variable | MemberMethod
+type member =
+  | MemberVariable of variable
+  | MemberMethod
+  | MemberProperty of property
 
 type jaf_struct = {
   name : string;
