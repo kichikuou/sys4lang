@@ -55,7 +55,7 @@ module Variable : sig
     initval : initval option;
   }
 
-  val make : ?index:int -> string -> Type.t -> t
+  val make : ?index:int -> ?name2:string -> string -> Type.t -> t
 end
 
 module Global : sig
@@ -158,7 +158,7 @@ val set_global_type : t -> string -> Type.t -> unit
 val set_global_initval_by_index : t -> int -> Variable.initval -> unit
 val clear_global_initvals : t -> unit
 val write_new_global : t -> Variable.t -> int
-val add_global : t -> string -> int -> int
+val add_global : ?name2:string -> t -> string -> int -> int
 val add_global_group : t -> string -> int
 val nr_global_groups : t -> int
 val get_global_group_name : t -> int -> string
@@ -180,6 +180,9 @@ val add_struct : t -> string -> Struct.t
 val write_switch : t -> Switch.t -> unit
 val add_switch : t -> Switch.case_type -> Switch.t
 val get_enum : t -> string -> int option
+val nr_enums : t -> int
+val get_enum_name : t -> int -> string
+val add_enum : t -> string -> int
 val get_library_index : t -> string -> int option
 val get_library_function_index : t -> int -> string -> int option
 val get_library_by_index : t -> int -> Library.t

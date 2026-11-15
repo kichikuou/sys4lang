@@ -212,7 +212,13 @@ let register_struct ctx (s : structdecl) =
     f.is_private <- !in_private;
     register_function ctx f
   in
+  let check_initializer (v : variable) =
+    if ctx.version < 1200 && Option.is_some v.initval && not v.is_const then
+      compile_error "member initializers require AIN version 12 or later"
+        (ASTVariable v)
+  in
   let register_variable (v : variable) =
+    check_initializer v;
     v.is_private <- !in_private;
     add_member jaf_s v.name (MemberVariable v) (ASTVariable v)
   in
@@ -247,6 +253,7 @@ let register_struct ctx (s : structdecl) =
       | MemberDecl ds -> List.iter ds.vars ~f:register_variable
       | Property p ->
           check_property ctx ~in_interface:false p;
+          Option.iter p.backing_field ~f:check_initializer;
           p.is_private <- !in_private;
           add_member jaf_s p.name (MemberProperty p) (ASTStructDecl decl);
           List.iter p.accessors ~f:(fun a -> register_method a.func));

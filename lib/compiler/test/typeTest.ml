@@ -1336,3 +1336,24 @@ let%expect_test "templates" =
         3 |         void f<T>(T x);
                     ^^^^^^^^^^^^^^^
     |}]
+
+let%expect_test "member initializers" =
+  type_test {|
+      struct S { int a = 1; };
+    |};
+  [%expect
+    {|
+    -:2:22-27: member initializers require AIN version 12 or later
+        2 |       struct S { int a = 1; };
+                                 ^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      class C { public: int P { get; set; } = 1; };
+    |};
+  [%expect
+    {|
+    -:2:25-49: member initializers require AIN version 12 or later
+        2 |       class C { public: int P { get; set; } = 1; };
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]

@@ -282,8 +282,15 @@ module Variable = struct
     initval : initval option;
   }
 
-  let make ?(index = -1) name value_type =
-    { index; name; name2 = Some ""; value_type; initval = None }
+  (* The name2 of a variable is its name unless the source gives another. The
+     second slot of a two-slot variable has an empty name2. *)
+  let make ?(index = -1) ?name2 name value_type =
+    let name2 =
+      match name2 with
+      | Some n -> n
+      | None -> if String.equal name "<void>" then "" else name
+    in
+    { index; name; name2 = Some name2; value_type; initval = None }
 end
 
 module Global = struct
@@ -1357,9 +1364,9 @@ let write_new_global ain (v : Variable.t) =
   add_global_name_index ain.global_by_name v.name index;
   index
 
-let add_global ain name group_index =
+let add_global ?name2 ain name group_index =
   let index = Dynarray.length ain.globals in
-  let variable = Variable.make ~index name Void in
+  let variable = Variable.make ~index ?name2 name Void in
   let g = Global.create variable group_index in
   Dynarray.add_last ain.globals g;
   add_global_name_index ain.global_by_name name index;
@@ -1448,6 +1455,15 @@ let get_enum ain name =
   with
   | () -> None
   | exception Found i -> Some i
+
+let nr_enums ain = Array.length ain.enums
+let get_enum_name ain no = ain.enums.(no).name
+
+let add_enum ain name =
+  let index = Array.length ain.enums in
+  ain.enums <-
+    Array.append ain.enums [| { _index = index; name; _symbols = [] } |];
+  index
 
 (* libraries *)
 

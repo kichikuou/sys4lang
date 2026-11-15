@@ -423,6 +423,11 @@ let patch_allocator ain (base : base_info) (sel : selection) : Layout.allocator
     (* A lambda is always a new function. *)
     method lambda_index name = (Ain.add_function ain name).index
 
+    method generated_function_index _ name =
+      match find_base_function ain base name with
+      | Some i -> i
+      | None -> memoize name (fun () -> (Ain.add_function ain name).index)
+
     (* Globals are bound by declaration order. define_globals checks the
        names. *)
     method global_index (g : variable) ~group =
@@ -859,7 +864,7 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
           let f = Initializers.struct_initializer ctx s in
           if
             Hash_set.mem sel.structs s.name
-            && ((not (Initializers.is_empty_constructor f)) || in_base f)
+            && (Initializers.is_needed s f || in_base f)
           then Some f
           else if String.equal f.name "2" && in_base f then (
             (* The constructor calls the S@2 of the base AIN. *)
@@ -869,7 +874,7 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
       | _ -> None)
   in
   let global_initializer =
-    let f = Initializers.global_initializer decls in
+    let f = Initializers.global_initializer ctx decls in
     if
       sel.rebuild_globals
       && ((not (Option.exists f.body ~f:List.is_empty)) || in_base f)

@@ -24,10 +24,14 @@ open CompileError
    from the context. *)
 
 (* Gives AIN table indices to declarations. When function_index returns None,
-   the function gets no index. *)
+   the function gets no index. generated_function_index is for a function
+   that has an entry without a definition in the source: a method of an
+   interface, or a function of an enum. A global that takes two slots has two
+   consecutive entries; global_index returns the first. *)
 class type allocator = object
   method function_index : fundecl -> string -> int option
   method lambda_index : string -> int
+  method generated_function_index : fundecl -> string -> int
   method global_index : variable -> group:int -> int
   method global_group_index : global_group -> int
 end
@@ -41,7 +45,13 @@ let build_allocator ain : allocator =
       else None
 
     method lambda_index name = (Ain.add_function ain name).index
-    method global_index (g : variable) ~group = Ain.add_global ain g.name group
+    method generated_function_index _ name = (Ain.add_function ain name).index
+
+    method global_index (g : variable) ~group =
+      let index = Ain.add_global ?name2:g.name2 ain g.name group in
+      if variable_slots g = 2 then
+        ignore (Ain.add_global ain "<void>" group : int);
+      index
 
     method global_group_index (gg : global_group) =
       Ain.add_global_group ain gg.name
@@ -54,6 +64,7 @@ type table_sizes = {
   nr_structs : int;
   nr_functypes : int;
   nr_delegates : int;
+  nr_enums : int;
 }
 
 let table_sizes ain =
@@ -63,6 +74,7 @@ let table_sizes ain =
     nr_structs = Ain.nr_structs ain;
     nr_functypes = Ain.nr_functypes ain;
     nr_delegates = Ain.nr_delegates ain;
+    nr_enums = Ain.nr_enums ain;
   }
 
 (* Adds the entries for the numbers that are not in the table. *)
@@ -81,7 +93,8 @@ let jaf_to_ain_variables j_p =
     | [] -> List.rev result
     | x :: xs ->
         let var =
-          Ain.Variable.make ~index x.name (jaf_to_ain_type x.type_spec.ty)
+          Ain.Variable.make ~index ?name2:x.name2 x.name
+            (jaf_to_ain_type x.type_spec.ty)
         in
         if variable_slots x = 2 then
           let void = Ain.Variable.make ~index:(index + 1) "<void>" Void in
@@ -100,32 +113,48 @@ let jaf_to_ain_function j_f (a_f : Ain.Function.t) =
     is_label = j_f.is_label;
   }
 
-let jaf_to_ain_struct (j_s : structdecl) (a_s : Ain.Struct.t) =
-  let members =
-    List.filter_map j_s.decls ~f:(function
-      | MemberDecl ds when not ds.is_const_decls -> Some ds.vars
-      | _ -> None)
-    |> List.concat |> jaf_to_ain_variables
-  in
-  let is_ctor = function Constructor _ -> true | _ -> false in
+(* The member variables of a class in the order of their slots. The backing
+   field of a property or an event is at the position of its declaration. *)
+let member_variables (s : structdecl) =
+  List.concat_map s.decls ~f:(function
+    | MemberDecl ds when not ds.is_const_decls -> ds.vars
+    | Property { backing_field = Some v; _ } -> [ v ]
+    | _ -> [])
+
+(* A class that implements interfaces has the table of the methods that
+   implement them as its first member. *)
+let jaf_to_ain_members (j_s : structdecl) =
+  let members = jaf_to_ain_variables (member_variables j_s) in
+  if List.is_empty j_s.interfaces then members
+  else
+    Ain.Variable.make ~index:0 "<vtable>" (Array Int)
+    :: List.map members ~f:(fun v -> { v with index = v.index + 1 })
+
+(* The constructor of the struct table is the one without parameters. *)
+let jaf_to_ain_struct ctx (j_s : structdecl) (a_s : Ain.Struct.t) =
   let constructor =
-    match List.find j_s.decls ~f:is_ctor with
-    | Some (Constructor ctor) -> Option.value_exn ctor.index
-    | _ -> -1
+    List.find_map j_s.decls ~f:(function
+      | Constructor { params = []; index; _ } -> index
+      | _ -> None)
+    |> Option.value ~default:(-1)
   in
-  let is_dtor = function Destructor _ -> true | _ -> false in
   let destructor =
-    match List.find j_s.decls ~f:is_dtor with
-    | Some (Destructor dtor) -> Option.value_exn dtor.index
-    | _ -> -1
+    List.find_map j_s.decls ~f:(function
+      | Destructor { index; _ } -> index
+      | _ -> None)
+    |> Option.value ~default:(-1)
+  in
+  let interfaces =
+    List.map (Hashtbl.find_exn ctx.structs j_s.name).interfaces
+      ~f:(fun (i, vtable_offset) ->
+        Ain.Struct.{ struct_type = i.index; vtable_offset })
   in
   {
     a_s with
-    members;
+    members = jaf_to_ain_members j_s;
     constructor;
-    destructor
-    (* TODO: interfaces *)
-    (* TODO: vmethods *);
+    destructor;
+    interfaces;
   }
 
 let jaf_to_ain_functype j_f =
@@ -146,11 +175,6 @@ let jaf_to_ain_hll_function j_f =
   let return_type = jaf_to_ain_type j_f.return.ty in
   let arguments = List.map j_f.params ~f:jaf_to_ain_hll_argument in
   Ain.Library.Function.create j_f.name return_type arguments
-
-let member_variables (s : structdecl) =
-  List.concat_map s.decls ~f:(function
-    | MemberDecl ds when not ds.is_const_decls -> ds.vars
-    | _ -> [])
 
 (* The declaration and the definition of a function have the same index. *)
 let set_function_index ctx (f : fundecl) index =
@@ -215,8 +239,20 @@ class index_visitor ctx (allocator : allocator) (base : table_sizes) =
                 };
             })
 
+    (* A function that has an entry without a definition in the source. The
+       entry gets the signature here, because no later pass visits the
+       function. *)
+    method private visit_generated_function (f : fundecl) =
+      if Option.is_none f.index then (
+        let index = allocator#generated_function_index f (mangled_name f) in
+        set_function_index ctx f (Some index);
+        if index >= base.nr_functions then
+          Ain.get_function_by_index ctx.ain index
+          |> jaf_to_ain_function f |> Ain.write_function ctx.ain)
+
     method private visit_members (s : structdecl) =
-      List.fold (member_variables s) ~init:0 ~f:(fun index v ->
+      let first = if List.is_empty s.interfaces then 0 else 1 in
+      List.fold (member_variables s) ~init:first ~f:(fun index v ->
           v.index <- Some index;
           index + variable_slots v)
       |> ignore
@@ -239,8 +275,21 @@ class index_visitor ctx (allocator : allocator) (base : table_sizes) =
           self#visit_members s;
           List.iter s.decls ~f:(function
             | Constructor f | Destructor f | Method f -> self#visit_fundecl f
-            | AccessSpecifier _ | MemberDecl _ | Property _ -> ())
-      | FuncTypeDef _ | DelegateDef _ | InterfaceDef _ | Enum _ -> ()
+            | Property p ->
+                List.iter p.accessors ~f:(fun a -> self#visit_fundecl a.func)
+            | AccessSpecifier _ | MemberDecl _ -> ())
+      | InterfaceDef i ->
+          List.iter i.decls ~f:(function
+            | Method f -> self#visit_generated_function f
+            | Property p ->
+                List.iter p.accessors ~f:(fun a ->
+                    self#visit_generated_function a.func)
+            | AccessSpecifier _ | MemberDecl _ | Constructor _ | Destructor _ ->
+                ())
+      | Enum { name = Some name; _ } ->
+          List.iter (Hashtbl.find_exn ctx.enums name).functions
+            ~f:self#visit_generated_function
+      | FuncTypeDef _ | DelegateDef _ | Enum { name = None; _ } -> ()
   end
 
 (* Gives indices to the declarations of a program, and writes the table
@@ -257,6 +306,7 @@ let layout ?allocator ctx decls =
       (Ain.add_functype ctx.ain name).index);
   add_type_entries ctx.delegate_numbers base.nr_delegates (fun name ->
       (Ain.add_delegate ctx.ain name).index);
+  add_type_entries ctx.enum_numbers base.nr_enums (Ain.add_enum ctx.ain);
   (new index_visitor ctx allocator base)#visit_toplevel decls;
   let is_new (f : fundecl) nr_entries =
     Option.value_exn f.index >= nr_entries
@@ -271,7 +321,7 @@ let layout ?allocator ctx decls =
         if index >= base.nr_structs then (
           check_methods_defined ctx s;
           Ain.get_struct_by_index ctx.ain index
-          |> jaf_to_ain_struct s |> Ain.write_struct ctx.ain)
+          |> jaf_to_ain_struct ctx s |> Ain.write_struct ctx.ain)
     | Function { name = "0"; class_index = Some s; index = Some index; _ } ->
         (* The generated constructor of a struct that declares none. *)
         Ain.write_struct ctx.ain

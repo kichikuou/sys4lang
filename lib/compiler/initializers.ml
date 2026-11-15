@@ -18,29 +18,54 @@ open Common
 open Base
 open Jaf
 
-(* Makes the functions that allocate arrays with dimensions: an initializer
-   for each struct, and the initializer of the globals. The functions are
-   registered and laid out as ordinary functions. *)
+(* Makes the functions that initialize variables: an initializer for each
+   struct, and the initializer of the globals. An initializer allocates the
+   arrays with dimensions. In AIN v12+, which has no initial values in its
+   tables, it also assigns the initial values of the variables. The functions
+   are registered and laid out as ordinary functions. *)
 
 let make_stmt node = { node; delete_vars = []; loc = dummy_location }
 
-let array_alloc_stmt (v : variable) =
+(* Array.Alloc of AIN v11+ takes four dimensions. -1 fills the unused ones. *)
+let array_alloc_stmt ctx (v : variable) =
   let var = make_expr (Ident (v.name, UnresolvedIdent)) in
   let func = make_expr (Member (var, "Alloc", UnresolvedMember)) in
+  let dims =
+    if ctx.version >= 1100 then
+      v.array_dim
+      @ List.init
+          (4 - List.length v.array_dim)
+          ~f:(fun _ -> make_expr (ConstInt (-1)))
+    else v.array_dim
+  in
   let call =
     make_expr
-      (Call
-         ( func,
-           List.map ~f:Option.some v.array_dim,
-           BuiltinCall Bytecode.ArrayAlloc ))
+      (Call (func, List.map ~f:Option.some dims, BuiltinCall Bytecode.ArrayAlloc))
   in
   make_stmt (Expression call)
 
-let array_alloc_stmts (vars : variable list) =
+(* The statement that assigns the initial value of [v]. The initializer moves
+   from the variable to the statement. A reference and an interface value are
+   assigned with "<-". [lhs] refers to the variable. *)
+let initializer_stmt ctx (v : variable) lhs =
+  match v.initval with
+  | Some e when ctx.version >= 1200 && not v.is_const ->
+      v.initval <- None;
+      let lhs = make_expr ~loc:v.location lhs in
+      Some
+        (make_stmt
+           (match v.type_spec.ty with
+           | Ref _ | IFace _ -> RefAssign (lhs, e)
+           | _ -> Expression (make_expr ~loc:e.loc (Assign (EqAssign, lhs, e)))))
+  | _ -> None
+
+(* The statements that initialize [vars], in the order of the variables.
+   [lhs] makes the expression that refers to a variable. *)
+let initializer_stmts ctx (vars : variable list) ~lhs =
   List.filter_map vars ~f:(function
     | { array_dim = _ :: _; is_const = false; _ } as v ->
-        Some (array_alloc_stmt v)
-    | _ -> None)
+        Some (array_alloc_stmt ctx v)
+    | v -> initializer_stmt ctx v (lhs v))
 
 let make_function ?class_name ?class_index name body =
   {
@@ -63,32 +88,36 @@ let make_function ?class_name ?class_index name body =
 let has_constructor (s : structdecl) =
   List.exists s.decls ~f:(function Constructor _ -> true | _ -> false)
 
-(* The function that allocates the array members of a struct. If the struct
+(* The function that initializes the members of a struct. If the struct
    declares a constructor, this is S@2, which the constructor calls. Otherwise
    this is the constructor S@0. *)
 let struct_initializer ctx (s : structdecl) =
-  let members =
-    List.concat_map s.decls ~f:(function MemberDecl ds -> ds.vars | _ -> [])
-  in
   make_function ~class_name:s.name
     ~class_index:(Hashtbl.find_exn ctx.structs s.name).index
     (if has_constructor s then "2" else "0")
-    (array_alloc_stmts members)
+    (initializer_stmts ctx (Layout.member_variables s) ~lhs:(fun v ->
+         Member (make_expr This, v.name, ClassVariable v)))
 
-(* A struct needs no initializer if it has no constructor and no array
-   member. *)
-let is_empty_constructor (f : fundecl) =
-  String.equal f.name "0" && Option.exists f.body ~f:List.is_empty
+(* A struct without a constructor needs no initializer if it has nothing to
+   initialize and implements no interface. The initializer of a class that
+   implements interfaces makes the table of their methods. *)
+let is_needed (s : structdecl) (f : fundecl) =
+  not
+    (String.equal f.name "0"
+    && Option.exists f.body ~f:List.is_empty
+    && List.is_empty s.interfaces)
 
-(* The function "0", which allocates the global arrays. *)
-let global_initializer decls =
+(* The function "0", which initializes the globals. *)
+let global_initializer ctx decls =
   let globals =
     List.concat_map decls ~f:(function
       | Global ds -> ds.vars
       | GlobalGroup gg -> List.concat_map gg.vardecls ~f:(fun ds -> ds.vars)
       | _ -> [])
   in
-  make_function "0" (array_alloc_stmts globals)
+  make_function "0"
+    (initializer_stmts ctx globals ~lhs:(fun v ->
+         Ident (v.name, UnresolvedIdent)))
 
 (* The function "NULL", which is the entry 0 of the function table. *)
 let null_function () = { (make_function "NULL" []) with index = Some 0 }
@@ -114,9 +143,9 @@ let generate ctx decls =
     List.filter_map decls ~f:(function
       | StructDef s ->
           let f = struct_initializer ctx s in
-          if is_empty_constructor f then None else Some f
+          if is_needed s f then Some f else None
       | _ -> None)
   in
-  let global = global_initializer decls in
+  let global = global_initializer ctx decls in
   if Option.exists global.body ~f:List.is_empty then struct_initializers
   else struct_initializers @ [ global ]
