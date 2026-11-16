@@ -5,4 +5,5 @@ Source = {
 	"HLL\hll.inc",
 	"main.jaf",
 	"statements.jaf",
+	"array.jaf",
 }

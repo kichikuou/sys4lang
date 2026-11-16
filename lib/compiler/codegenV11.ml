@@ -26,7 +26,8 @@
 
    A temporary variable (DummyRef) holds a new object or a reference that a
    consumer takes as a reference. The temporaries are released at the end of
-   the full expression. *)
+   the full expression. The array of an array literal is released at the end
+   of the block. *)
 
 open Common
 open Base
@@ -59,6 +60,62 @@ let element_type (t : jaf_type) =
 
 let not_yet_supported what node =
   compile_error (what ^ " is not yet supported in AIN v11 and later") node
+
+(* The lambdas that [visit] finds, except the ones in other lambdas. *)
+let find_lambdas visit =
+  let found = ref [] in
+  let visitor =
+    object
+      inherit ivisitor as super
+
+      method! visit_expression e =
+        match e.node with
+        | Lambda f ->
+            (* The receiver of a method of a library is also the first
+               argument, and is visited twice. *)
+            if not (List.mem !found f ~equal:phys_equal) then
+              found := f :: !found
+        | _ -> super#visit_expression e
+    end
+  in
+  visit visitor;
+  List.rev !found
+
+(* The lambdas in a function body. *)
+let lambdas_of_body (stmts : statement list) =
+  find_lambdas (fun v -> List.iter stmts ~f:v#visit_statement)
+
+(* The lambdas in the expressions of a statement, except the ones in its
+   substatements. *)
+let lambdas_of_statement (stmt : statement) =
+  let exprs =
+    match stmt.node with
+    | Declarations ds ->
+        List.concat_map ds.vars ~f:(fun v ->
+            v.array_dim @ Option.to_list v.initval)
+    | Expression e
+    | Return (Some e)
+    | Jumps e
+    | If (e, _, _)
+    | While (e, _)
+    | DoWhile (e, _)
+    | Switch (e, _)
+    | Case e ->
+        [ e ]
+    | ForEach fe -> [ fe.container ]
+    | For (_, test, inc, _) -> Option.to_list test @ Option.to_list inc
+    | RefAssign (a, b) | ObjSwap (a, b) -> [ a; b ]
+    | EmptyStatement | Compound _ | Label _ | Goto _ | Continue | Break
+    | Default
+    | Return None
+    | Jump _ | Message _ ->
+        []
+  in
+  find_lambdas (fun v -> List.iter exprs ~f:v#visit_expression)
+
+(* A lambda in a method takes the object of the method. *)
+let belongs_to_class (f : fundecl) =
+  Option.is_some f.class_name && not f.is_static
 
 class jaf_compiler ctx debug_info =
   object (self)
@@ -190,8 +247,13 @@ class jaf_compiler ctx debug_info =
           match element_type a.ty with
           | IFace _ -> not_yet_supported "interface" (ASTExpression e)
           | _ -> ())
-      | Ident (_, CapturedVariable _) ->
-          not_yet_supported "lambda" (ASTExpression e)
+      | Ident (_, CapturedVariable (depth, v)) ->
+          (* The local page of the function that declares the variable. *)
+          self#write_instruction0 PUSHLOCALPAGE;
+          for _ = 1 to depth do
+            self#write_instruction0 X_GETENV
+          done;
+          self#write_instruction1 PUSH (var_index v)
       | _ -> compiler_bug "not a variable" (Some (ASTExpression e))
 
     method private compile_variable_lvalue (e : expression) =
@@ -305,13 +367,26 @@ class jaf_compiler ctx debug_info =
               ) ) ->
           compiler_bug "not a value" (Some node)
       | Generic _ -> compiler_bug "template not instantiated" (Some node)
-      | FuncAddr _ | MemberAddr _ | Member (_, _, ClassMethod _) ->
-          not_yet_supported "function value" node
-      | Lambda _ -> not_yet_supported "lambda" node
+      | FuncAddr (_, Some f) -> self#write_instruction1 PUSH (fun_index f)
+      | FuncAddr (_, None) -> compiler_bug "unresolved function" (Some node)
+      | MemberAddr (_, v) -> self#write_instruction1 PUSH (var_index v)
+      | Member ({ ty = IFace _; _ }, _, ClassMethod _) ->
+          not_yet_supported "interface" node
+      | Member (_, _, ClassMethod f) when f.is_static ->
+          not_yet_supported "static method" node
+      | Member (obj, _, ClassMethod f) ->
+          (* A method value is the object and the function. *)
+          self#compile_lvalue obj;
+          self#write_instruction1 PUSH (fun_index f)
+      | Lambda f ->
+          if belongs_to_class f then self#write_instruction0 PUSHSTRUCTPAGE
+          else self#write_instruction1 PUSH (-1);
+          self#write_instruction1 PUSH (fun_index f)
       | Member (_, _, ClassProperty _) -> not_yet_supported "property" node
       | NullCond _ | ChainRoot | NullCoalesce _ ->
           not_yet_supported "?. and ??" node
-      | ArrayLiteral _ -> not_yet_supported "array literal" node
+      | ArrayLiteral _ ->
+          compiler_bug "array literal without a variable" (Some node)
       | CondDecl _ -> not_yet_supported "interface" node
 
     (* c ? a : b, where [f] compiles the branches. *)
@@ -331,7 +406,7 @@ class jaf_compiler ctx debug_info =
     method private value_words (e : expression) =
       match e.ty with
       | Void -> 0
-      | IFace _ -> 2
+      | IFace _ | TyMethod _ -> 2
       | t when is_ref_scalar t -> (
           match e.node with
           | Ident _ | Member _ | Subscript _ -> 1
@@ -363,10 +438,20 @@ class jaf_compiler ctx debug_info =
 
     (* --- temporaries --- *)
 
+    (* Stores the value of [e] in the temporary [v], and releases [v] at the
+       end of the full expression. The array of an array literal is released
+       at the end of the block. *)
+    method private compile_temporary (v : variable) (e : expression) =
+      self#store_temporary v e;
+      match (v.type_spec.ty, e.node) with
+      | t, _ when is_scalar t -> ()
+      | _, ArrayLiteral _ -> self#scope_add_var v
+      | _ -> self#add_temporary v
+
     (* Stores the value of [e] in the temporary [v]. Leaves the location of a
        scalar, the two words of the location of a scalar or of an interface
        value, or the object. *)
-    method private compile_temporary (v : variable) (e : expression) =
+    method private store_temporary (v : variable) (e : expression) =
       let i = var_index v in
       let store_new s ctor args =
         self#local_release i;
@@ -376,6 +461,7 @@ class jaf_compiler ctx debug_info =
         self#write_instruction0 ASSIGN
       in
       match (v.type_spec.ty, e.node) with
+      | t, ArrayLiteral es -> self#compile_array_literal v t es
       | t, _ when is_scalar t ->
           (* The variable holds the value to make a reference to it. *)
           self#compile_value e;
@@ -386,16 +472,13 @@ class jaf_compiler ctx debug_info =
           self#write_instruction0 ASSIGN;
           self#write_instruction0 POP;
           self#local_ref i
-      | _, New { ty = Struct (_, s); _ } ->
-          store_new s (-1) None;
-          self#add_temporary v
+      | _, New { ty = Struct (_, s); _ } -> store_new s (-1) None
       | ( _,
           Call
             ( { node = New { ty = Struct (_, s); _ }; _ },
               args,
               ConstructorCall f ) ) ->
-          store_new s (fun_index f) (Some (args, f));
-          self#add_temporary v
+          store_new s (fun_index f) (Some (args, f))
       | t, _ when is_two_word_type t ->
           self#compile_value e;
           self#local_release i;
@@ -405,8 +488,7 @@ class jaf_compiler ctx debug_info =
           self#write_instruction1 PUSH i;
           self#write_instruction0 DUP_X2;
           self#write_instruction0 POP;
-          self#write_instruction0 R_ASSIGN;
-          self#add_temporary v
+          self#write_instruction0 R_ASSIGN
       | _ ->
           self#compile_value e;
           self#local_release i;
@@ -414,8 +496,24 @@ class jaf_compiler ctx debug_info =
           self#write_instruction0 SWAP;
           self#write_instruction1 PUSH i;
           self#write_instruction0 SWAP;
-          self#write_instruction0 ASSIGN;
-          self#add_temporary v
+          self#write_instruction0 ASSIGN
+
+    (* Makes the array of an array literal in the variable [v] of the array
+       type [t]. Leaves the array. *)
+    method private compile_array_literal (v : variable) t es =
+      let elem_t =
+        match t with
+        | Array t -> t
+        | _ -> compiler_bug "array literal of a non-array type" None
+      in
+      self#local_ref (var_index v);
+      self#write_instruction0 REF;
+      self#write_instruction0 DUP;
+      self#compile_array_call "Free" elem_t;
+      List.iter es ~f:(fun e ->
+          self#write_instruction0 DUP;
+          self#compile_argument (Some e) elem_t;
+          self#compile_array_call "PushBack" elem_t)
 
     method private add_temporary (v : variable) =
       if not (List.mem temporaries v ~equal:phys_equal) then
@@ -547,6 +645,17 @@ class jaf_compiler ctx debug_info =
             "string(x) is not supported in AIN v11 and later. Use x.String()."
             (ASTExpression e)
       | String, Int -> convert (Some STOI)
+      | String, Delegate (Some (_, d)) ->
+          (* The method of the function of the name *)
+          self#compile_owned a;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 SWAP;
+          self#write_instruction1 DG_STR_TO_METHOD d
+      | TyFunction _, TyMethod _ ->
+          (* A function is a method without an object. *)
+          self#compile_value a;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 SWAP
       | _ -> not_yet_supported "cast" (ASTExpression e)
 
     (* --- assignments --- *)
@@ -682,7 +791,9 @@ class jaf_compiler ctx debug_info =
 
     (* --- calls --- *)
 
-    method private compile_argument (arg : expression option) (t : jaf_type) =
+    (* [delegate] is the delegate type of the first argument of the call. *)
+    method private compile_argument ?delegate (arg : expression option)
+        (t : jaf_type) =
       match arg with
       | None -> compiler_bug "missing argument" None
       | Some arg -> (
@@ -696,12 +807,35 @@ class jaf_compiler ctx debug_info =
           | Ref _ -> self#compile_lvalue arg
           | VarRef _ -> self#compile_location arg
           | Delegate _ -> self#compile_delegate_value arg
-          | HLLFunc -> not_yet_supported "hll_func" (ASTExpression arg)
+          | HLLFunc -> self#compile_function_argument ?delegate arg
           | _ -> self#compile_owned arg)
 
+    (* An argument of the type hll_func: an object and a function. *)
+    method private compile_function_argument ?delegate (arg : expression) =
+      match (arg.node, arg.ty, delegate) with
+      | FuncAddr (_, Some f), _, _ ->
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction1 PUSH (fun_index f)
+      | _, TyMethod _, _ -> self#compile_value arg
+      | _, String, Some d ->
+          (* The function of the name, as a method of the delegate type of
+             the first argument *)
+          self#compile_owned arg;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 SWAP;
+          self#write_instruction1 DG_STR_TO_METHOD d
+      | _ -> compiler_bug "invalid hll_func argument" (Some (ASTExpression arg))
+
     method private compile_arguments args (f : fundecl) =
-      List.iter2_exn args f.params ~f:(fun arg (param : variable) ->
-          self#compile_argument arg param.type_spec.ty)
+      let delegate =
+        match args with
+        | Some { ty = Delegate (Some (_, d)) | Ref (Delegate (Some (_, d))); _ }
+          :: _ ->
+            Some d
+        | _ -> None
+      in
+      List.iter2_exn args (TypeRules.parameter_types f args) ~f:(fun arg t ->
+          self#compile_argument ?delegate arg t)
 
     method private compile_call (e : expression) (callee : expression) args
         call_type =
@@ -729,8 +863,44 @@ class jaf_compiler ctx debug_info =
       | SystemCall sys ->
           self#compile_arguments args (Builtin.fundecl_of_syscall sys);
           self#write_instruction1 CALLSYS (int_of_syscall sys)
-      | HLLCall _ | BuiltinCall _ -> not_yet_supported "HLL call" node
-      | DelegateCall _ -> not_yet_supported "delegate call" node
+      | HLLCall (lib, f) ->
+          self#compile_arguments args f;
+          (* A function of Array takes the data type of the elements. *)
+          let elem_type =
+            match (lib.hll_name, args) with
+            | "Array", Some { ty = Array t | Ref (Array t); _ } :: _ ->
+                Ain.Type.int_of_data_type (Ain.version ctx.ain)
+                  (jaf_to_ain_type t)
+            | _ -> -1
+          in
+          self#write_instruction3 CALLHLL
+            (Option.value_exn lib.index)
+            (fun_index f) elem_type
+      | BuiltinCall builtin -> (
+          (* A method of a built-in type without a library is an instruction.
+             The VM of AIN v11 has the instructions of some methods of
+             delegates, and the VM of AIN v12 has none. *)
+          let instruction = Opcodes.builtin_method builtin in
+          self#check_instruction instruction;
+          match callee.node with
+          | Member (obj, _, BuiltinMethod _) ->
+              self#compile_lvalue obj;
+              let receiver_type = match obj.ty with Ref t -> t | t -> t in
+              self#compile_arguments args
+                (Builtin.fundecl_of_builtin ctx builtin receiver_type None);
+              self#write_instruction0 instruction
+          | _ -> compiler_bug "built-in method without an object" (Some node))
+      | DelegateCall f ->
+          (* DG_CALL calls the functions of the delegate one by one, and
+             jumps to the end after the last one. *)
+          let d = fun_index f in
+          self#compile_lvalue callee;
+          self#compile_arguments args f;
+          self#write_instruction1 DG_CALLBEGIN d;
+          let loop_addr = current_address in
+          self#write_instruction2 DG_CALL d 0;
+          self#write_instruction1 JUMP loop_addr;
+          self#write_address_at (loop_addr + 6) current_address
       | FuncTypeCall _ -> compiler_bug "functype call" (Some node)
       | UnresolvedCall -> compiler_bug "unresolved call" (Some node)
 
@@ -748,6 +918,7 @@ class jaf_compiler ctx debug_info =
       self#compile_discard e
 
     method compile_statement (stmt : statement) =
+      if is_v12 then self#compile_lambdas (lambdas_of_statement stmt);
       self#mark_location stmt.loc;
       (* The variables that are out of scope after a jump *)
       List.iter (List.rev stmt.delete_vars) ~f:self#compile_delete_var;
@@ -834,7 +1005,74 @@ class jaf_compiler ctx debug_info =
                (jaf_to_ain_type a.ty));
           self#release_temporaries
       | RefAssign _ -> not_yet_supported "property or ?." (ASTStatement stmt)
-      | ForEach _ -> not_yet_supported "foreach" (ASTStatement stmt)
+      | ForEach
+          {
+            reverse;
+            elem;
+            index = Some index;
+            container = { node = DummyRef (c, e); _ };
+            body;
+          } ->
+          self#compile_foreach ~reverse elem index c e body
+      | ForEach _ ->
+          compiler_bug "foreach without variables" (Some (ASTStatement stmt))
+
+    (* The variable [c] refers to the array of [e] in the loop. *)
+    method private compile_foreach ~reverse elem index c (e : expression) body =
+      let elem_t =
+        match c.type_spec.ty with
+        | Ref (Array t) -> t
+        | _ -> compiler_bug "foreach over a non-array" (Some (ASTExpression e))
+      in
+      (match elem_t with
+      | IFace _ -> not_yet_supported "interface" (ASTExpression e)
+      | _ -> ());
+      let i = var_index index and c_i = var_index c in
+      let numof () =
+        self#local_ref c_i;
+        self#write_instruction0 REF;
+        self#compile_array_call "Numof" elem_t
+      in
+      self#start_scope;
+      self#store_temporary c e;
+      (* The variable takes a reference to the array. In AIN v12, it takes the
+         new array that a call makes. *)
+      self#write_instruction0
+        (if is_v12 && not (Ownership.is_borrowed e) then POP else SP_INC);
+      self#local_ref i;
+      if reverse then numof () else self#write_instruction1 PUSH (-1);
+      self#write_instruction0 ASSIGN;
+      self#write_instruction0 POP;
+      self#release_temporaries;
+      let loop_addr = current_address in
+      self#start_loop loop_addr;
+      self#local_ref i;
+      self#write_instruction0 (if reverse then DEC else INC);
+      self#local_ref i;
+      self#write_instruction0 REF;
+      if reverse then (
+        self#write_instruction1 PUSH 0;
+        self#write_instruction0 GTE)
+      else (
+        numof ();
+        self#write_instruction0 LT);
+      let break_addr = current_address + 2 in
+      self#write_instruction1 IFZ 0;
+      (* The element variable refers to the element. *)
+      self#local_ref (var_index elem);
+      self#local_ref c_i;
+      self#write_instruction0 REF;
+      self#local_ref i;
+      self#write_instruction0 REF;
+      self#write_instruction0 R_ASSIGN;
+      self#write_instruction0 POP;
+      self#write_instruction0 POP;
+      self#compile_statement body;
+      self#write_instruction1 JUMP loop_addr;
+      self#write_address_at break_addr current_address;
+      self#end_loop;
+      self#local_delete c_i;
+      self#end_scope ()
 
     method private compile_if test con alt =
       let has_else =
@@ -972,8 +1210,11 @@ class jaf_compiler ctx debug_info =
                 assign rhs)
         | Array t -> (
             match (v.initval, v.array_dim) with
-            | Some { node = ArrayLiteral _; _ }, _ ->
-                not_yet_supported "array literal" (ASTVariable v)
+            | Some { node = ArrayLiteral es; ty; _ }, _ ->
+                (* AIN v12 makes the array in the variable. *)
+                self#compile_array_literal v ty es;
+                self#write_instruction0 POP;
+                self#release_temporaries
             | Some rhs, _ -> assign rhs
             | None, [] ->
                 self#local_ref i;
@@ -1040,13 +1281,30 @@ class jaf_compiler ctx debug_info =
            || f.is_static || f.is_lambda || String.equal f.name "2")
       in
       self#write_function f ~endfunc ~body:(fun () ->
-          self#compile_block (Option.value_exn f.body);
+          let body = Option.value_exn f.body in
+          if not is_v12 then self#compile_lambdas (lambdas_of_body body);
+          self#compile_block body;
           if not (f.is_label || is_null) then (
             self#compile_default_return f;
             self#write_instruction0 RETURN));
       if not (List.is_empty temporaries) then
         compiler_bug "temporary variables are not released"
           (Some (ASTDeclaration (Function f)))
+
+    (* The code of a lambda is in the code of the enclosing function, which
+       jumps over it. In AIN v11, the lambdas are at the start of the
+       function. In AIN v12, a lambda is before the statement that has it. *)
+    method private compile_lambdas (lambdas : fundecl list) =
+      List.iter lambdas ~f:(fun f ->
+          let jump_addr = current_address + 2 in
+          self#write_instruction1 JUMP 0;
+          (* A lambda does not release the variables of the enclosing
+             function. *)
+          let enclosing_scopes = scopes in
+          scopes <- Stack.create ();
+          self#compile_function f;
+          scopes <- enclosing_scopes;
+          self#write_address_at jump_addr current_address)
 
     (** Compiles the declarations of a source file. *)
     method compile ?(eof = true) jaf_name (decls : declaration list) =

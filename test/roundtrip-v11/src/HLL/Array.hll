@@ -1,2 +1,9 @@
 void Alloc(ref array<hll_param> self, int Numof, int Numof2, int Numof3, int Numof4);
 void Free(ref array<hll_param> self);
+void PushBack(ref array<hll_param> self, hll_param Value);
+int Numof(ref array<hll_param> self);
+int Numof(ref array<hll_param> self, hll_func Func);
+bool Empty(ref array<hll_param> self);
+int Find(ref array<hll_param> self, hll_param Search);
+void Sort(ref array<hll_param> self, hll_func Func);
+ref hll_param Last(ref array<hll_param> self);

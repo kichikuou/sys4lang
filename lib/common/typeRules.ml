@@ -556,6 +556,17 @@ let hll_method_signature receiver_ty (f : fundecl) =
     return = subst f.return.ty;
   }
 
+(* The types of the parameters of [f] in a call with the arguments [args]. A
+   function of a library whose first argument is an array takes the element
+   type of the array for its type parameter. *)
+let parameter_types (f : fundecl) (args : expression option list) =
+  let subst =
+    match args with
+    | Some { ty = Array t | Ref (Array t); _ } :: _ -> subst_hll_param t
+    | _ -> Fn.id
+  in
+  List.map f.params ~f:(fun p -> subst p.type_spec.ty)
+
 (* How well an argument matches a parameter of the type [param_t]: 3 for the
    same type, 2 for a type that needs no conversion, 1 for an implicit
    conversion. [None] if the argument cannot be passed. *)

@@ -58,8 +58,8 @@ class virtual code_writer ctx debug_info =
     (* The currently active control flow constructs. *)
     val mutable cflow_stmts = Stack.create ()
 
-    (* The currentl active scopes. *)
-    val scopes = Stack.create ()
+    (* The active scopes. *)
+    val mutable scopes = Stack.create ()
 
     (* Labels/gotos record for the current function. *)
     val mutable labels = Hashtbl.create (module String)

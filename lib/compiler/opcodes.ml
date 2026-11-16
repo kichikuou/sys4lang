@@ -120,3 +120,38 @@ let string_format_type (ty : jaf_type) =
   | Bool -> Some 48
   | LongInt -> Some 56
   | _ -> None
+
+(* The instruction of a method of a built-in type without a library. *)
+let builtin_method (b : builtin) =
+  match b with
+  | Assert -> ASSERT
+  | IntString -> I_STRING
+  | FloatString -> FTOS
+  | StringInt -> STOI
+  | StringLength -> S_LENGTH
+  | StringLengthByte -> S_LENGTHBYTE
+  | StringEmpty -> S_EMPTY
+  | StringFind -> S_FIND
+  | StringGetPart -> S_GETPART
+  | StringPushBack -> S_PUSHBACK2
+  | StringPopBack -> S_POPBACK2
+  | StringErase -> S_ERASE2
+  | ArrayAlloc -> A_ALLOC
+  | ArrayRealloc -> A_REALLOC
+  | ArrayFree -> A_FREE
+  | ArrayNumof -> A_NUMOF
+  | ArrayCopy -> A_COPY
+  | ArrayFill -> A_FILL
+  | ArrayPushBack -> A_PUSHBACK
+  | ArrayPopBack -> A_POPBACK
+  | ArrayEmpty -> A_EMPTY
+  | ArrayErase -> A_ERASE
+  | ArrayInsert -> A_INSERT
+  | ArraySort -> A_SORT
+  | ArraySortBy -> A_SORT_MEM
+  | ArrayReverse -> A_REVERSE
+  | ArrayFind -> A_FIND
+  | DelegateNumof -> DG_NUMOF
+  | DelegateExist -> DG_EXIST
+  | DelegateErase -> DG_ERASE
+  | DelegateClear -> DG_CLEAR

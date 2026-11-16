@@ -63,19 +63,20 @@ let print_disassemble ain =
     Dasm.next dasm
   done
 
-(* Prints the code from "FUNC name" to the next FUNC or EOF. *)
+(* Prints the code from "FUNC name" to "ENDFUNC name", the next FUNC, or
+   EOF. *)
 let print_function name ain =
   let dasm = Dasm.create ain in
   let printing = ref false in
+  let is_named f =
+    String.equal name (Ain.get_function_by_index ain (Int32.to_int_exn f)).name
+  in
   while not (Dasm.eof dasm) do
     let opcode = Bytecode.opcode_of_int (Dasm.opcode dasm) in
     let argtypes = Dasm.argument_types dasm in
     let args = Dasm.arguments dasm in
     (match (opcode, args) with
-    | FUNC, [ f ] ->
-        printing :=
-          String.equal name
-            (Ain.get_function_by_index ain (Int32.to_int_exn f)).name
+    | FUNC, [ f ] -> printing := is_named f
     | EOF, _ -> printing := false
     | _ -> ());
     if !printing then
@@ -83,6 +84,9 @@ let print_function name ain =
         (Bytecode.string_of_opcode opcode)
         (String.concat ~sep:", "
            (List.map2_exn ~f:(arg_to_string dasm ain) argtypes args));
+    (match (opcode, args) with
+    | ENDFUNC, [ f ] when is_named f -> printing := false
+    | _ -> ());
     Dasm.next dasm
   done
 
@@ -2070,4 +2074,492 @@ let%expect_test "v12 release of local variables" =
     498: POP
     500: RETURN
     502: ENDFUNC f
+    |}]
+
+let%expect_test "foreach over a new array" =
+  let test version =
+    compile_test ~ain_version:(version, 0)
+      ~hlls:
+        [
+          ( "Array.hll",
+            "void Free(ref array<hll_param> self);\n\
+             int Numof(ref array<hll_param> self);" );
+        ]
+      ~print:(fun ain ->
+        let f = Option.value_exn (Ain.get_function ain "f") in
+        List.iter f.vars ~f:(fun v -> Stdio.print_endline v.name);
+        print_function "f" ain)
+      {|
+      array<int> g() { array<int> a; return a; }
+      void f() {
+        foreach (x : g()) {
+          if (x) break;
+        }
+      }
+    |}
+  in
+  test 11;
+  test 12;
+  [%expect
+    {|
+    <dummy : 右辺値参照化用>
+    <dummy : foreach文のインデックス>
+    x
+    <void>
+    <dummy : foreach文のコンテナ>
+    058: FUNC f
+    064: CALLFUNC g
+    070: PUSHLOCALPAGE
+    072: PUSH 0
+    078: REF
+    080: CHECKUDO
+    082: PUSHLOCALPAGE
+    084: SWAP
+    086: PUSH 0
+    092: SWAP
+    094: ASSIGN
+    096: PUSHLOCALPAGE
+    098: PUSH 4
+    104: REF
+    106: CHECKUDO
+    108: PUSHLOCALPAGE
+    110: SWAP
+    112: PUSH 4
+    118: SWAP
+    120: ASSIGN
+    122: SP_INC
+    124: PUSHLOCALPAGE
+    126: PUSH 1
+    132: PUSH -1
+    138: ASSIGN
+    140: POP
+    142: SH_LOCALDELETE <dummy : 右辺値参照化用>
+    148: PUSHLOCALPAGE
+    150: PUSH 1
+    156: INC
+    158: PUSHLOCALPAGE
+    160: PUSH 1
+    166: REF
+    168: PUSHLOCALPAGE
+    170: PUSH 4
+    176: REF
+    178: CALLHLL library(0), library_function(1), 10
+    192: LT
+    194: IFZ 264
+    200: PUSHLOCALPAGE
+    202: PUSH 2
+    208: PUSHLOCALPAGE
+    210: PUSH 4
+    216: REF
+    218: PUSHLOCALPAGE
+    220: PUSH 1
+    226: REF
+    228: R_ASSIGN
+    230: POP
+    232: POP
+    234: PUSHLOCALPAGE
+    236: PUSH 2
+    242: REFREF
+    244: REF
+    246: IFZ 258
+    252: JUMP 264
+    258: JUMP 148
+    264: SH_LOCALDELETE <dummy : foreach文のコンテナ>
+    270: RETURN
+    272: ENDFUNC f
+    <dummy : foreach文のインデックス>
+    x
+    <void>
+    <dummy : foreach文のコンテナ>
+    058: FUNC f
+    064: CALLFUNC g
+    070: PUSHLOCALPAGE
+    072: PUSH 3
+    078: REF
+    080: DELETE
+    082: PUSHLOCALPAGE
+    084: SWAP
+    086: PUSH 3
+    092: SWAP
+    094: ASSIGN
+    096: POP
+    098: PUSHLOCALPAGE
+    100: PUSH 0
+    106: PUSH -1
+    112: ASSIGN
+    114: POP
+    116: PUSHLOCALPAGE
+    118: PUSH 0
+    124: INC
+    126: PUSHLOCALPAGE
+    128: PUSH 0
+    134: REF
+    136: PUSHLOCALPAGE
+    138: PUSH 3
+    144: REF
+    146: CALLHLL library(0), library_function(1), 10
+    160: LT
+    162: IFZ 238
+    168: PUSHLOCALPAGE
+    170: PUSH 1
+    176: PUSHLOCALPAGE
+    178: PUSH 3
+    184: REF
+    186: PUSHLOCALPAGE
+    188: PUSH 0
+    194: REF
+    196: R_ASSIGN
+    198: POP
+    200: POP
+    202: PUSHLOCALPAGE
+    204: PUSH 1
+    210: REFREF
+    212: REF
+    214: IFNZ 226
+    220: JUMP 232
+    226: JUMP 238
+    232: JUMP 116
+    238: PUSHLOCALPAGE
+    240: PUSH 3
+    246: DUP2
+    248: REF
+    250: DELETE
+    252: PUSH -1
+    258: ASSIGN
+    260: POP
+    262: RETURN
+    264: ENDFUNC f
+    |}]
+
+let%expect_test "v12 lifetime of array literals" =
+  compile_test ~ain_version:(12, 0)
+    ~hlls:
+      [
+        ( "Array.hll",
+          "void Free(ref array<hll_param> self);\n\
+           int Numof(ref array<hll_param> self);\n\
+           void PushBack(ref array<hll_param> self, hll_param Value);" );
+      ]
+    ~print:(print_function "f")
+    {|
+    void g(ref array<int> a) {}
+    void f(int n) {
+      if (n) {
+        g([1]);
+      }
+      foreach (x : [2]) {
+        if (x) continue;
+      }
+    }
+  |};
+  [%expect
+    {|
+    014: FUNC f
+    020: PUSHLOCALPAGE
+    022: PUSH 0
+    028: REF
+    030: IFNZ 42
+    036: JUMP 120
+    042: PUSHLOCALPAGE
+    044: PUSH 1
+    050: REF
+    052: DUP
+    054: CALLHLL library(0), library_function(0), 10
+    068: DUP
+    070: PUSH 1
+    076: CALLHLL library(0), library_function(2), 10
+    090: CALLFUNC g
+    096: PUSHLOCALPAGE
+    098: PUSH 1
+    104: REF
+    106: CALLHLL library(0), library_function(0), 10
+    120: PUSHLOCALPAGE
+    122: PUSH 2
+    128: REF
+    130: DUP
+    132: CALLHLL library(0), library_function(0), 10
+    146: DUP
+    148: PUSH 2
+    154: CALLHLL library(0), library_function(2), 10
+    168: PUSHLOCALPAGE
+    170: PUSH 6
+    176: REF
+    178: DELETE
+    180: PUSHLOCALPAGE
+    182: SWAP
+    184: PUSH 6
+    190: SWAP
+    192: ASSIGN
+    194: SP_INC
+    196: PUSHLOCALPAGE
+    198: PUSH 3
+    204: PUSH -1
+    210: ASSIGN
+    212: POP
+    214: PUSHLOCALPAGE
+    216: PUSH 3
+    222: INC
+    224: PUSHLOCALPAGE
+    226: PUSH 3
+    232: REF
+    234: PUSHLOCALPAGE
+    236: PUSH 6
+    242: REF
+    244: CALLHLL library(0), library_function(1), 10
+    258: LT
+    260: IFZ 336
+    266: PUSHLOCALPAGE
+    268: PUSH 4
+    274: PUSHLOCALPAGE
+    276: PUSH 6
+    282: REF
+    284: PUSHLOCALPAGE
+    286: PUSH 3
+    292: REF
+    294: R_ASSIGN
+    296: POP
+    298: POP
+    300: PUSHLOCALPAGE
+    302: PUSH 4
+    308: REFREF
+    310: REF
+    312: IFNZ 324
+    318: JUMP 330
+    324: JUMP 214
+    330: JUMP 214
+    336: PUSHLOCALPAGE
+    338: PUSH 6
+    344: DUP2
+    346: REF
+    348: DELETE
+    350: PUSH -1
+    356: ASSIGN
+    358: POP
+    360: PUSHLOCALPAGE
+    362: PUSH 2
+    368: REF
+    370: CALLHLL library(0), library_function(0), 10
+    384: RETURN
+    386: ENDFUNC f
+    |}]
+
+let%expect_test "v11 closures" =
+  compile_test ~ain_version:(11, 0)
+    ~hlls:
+      [
+        ( "Array.hll",
+          "void Free(ref array<hll_param> self);\n\
+           int Numof(ref array<hll_param> self);" );
+      ]
+    ~print:(fun ain ->
+      Ain.function_iter ain ~f:(fun f ->
+          if String.is_prefix f.name ~prefix:"<lambda" then
+            Stdio.printf "%s: is_closure=%b\n" f.name f.is_closure);
+      print_function "<lambda : 4>" ain;
+      print_function "<lambda : 5>" ain)
+    {|
+    delegate void D(int x);
+    void f(int a, array<int> v) {
+      D d1 = (int x) => void { x = 1; };
+      D d2 = (int x) => void { a = x; };
+      D d3 = (int x) => void {
+        D d4 = (int y) => void { a = y; };
+      };
+      foreach (e : v) {
+        D d5 = (int x) => void { e = x; };
+      }
+    }
+  |};
+  [%expect
+    {|
+    <lambda : 1>: is_closure=false
+    <lambda : 2>: is_closure=true
+    <lambda : 3>: is_closure=true
+    <lambda : 4>: is_closure=true
+    <lambda : 5>: is_closure=true
+    106: FUNC <lambda : 4>
+    112: PUSHLOCALPAGE
+    114: X_GETENV
+    116: X_GETENV
+    118: PUSH 0
+    124: PUSHLOCALPAGE
+    126: PUSH 0
+    132: REF
+    134: ASSIGN
+    136: POP
+    138: RETURN
+    140: ENDFUNC <lambda : 4>
+    188: FUNC <lambda : 5>
+    194: PUSHLOCALPAGE
+    196: X_GETENV
+    198: PUSH 6
+    204: REFREF
+    206: PUSHLOCALPAGE
+    208: PUSH 0
+    214: REF
+    216: ASSIGN
+    218: POP
+    220: RETURN
+    222: ENDFUNC <lambda : 5>
+    |}]
+
+let%expect_test "placement of lambdas" =
+  let test version =
+    compile_test ~ain_version:(version, 0)
+      {|
+      delegate void D();
+      void f(int n) {
+        n = 1;
+        D d = () => void {};
+        if (n) {
+          d = () => void {};
+        }
+      }
+    |}
+  in
+  test 11;
+  test 12;
+  [%expect
+    {|
+    000: FUNC f
+    006: JUMP 26
+    012: FUNC <lambda : 1>
+    018: RETURN
+    020: ENDFUNC <lambda : 1>
+    026: JUMP 46
+    032: FUNC <lambda : 2>
+    038: RETURN
+    040: ENDFUNC <lambda : 2>
+    046: PUSHLOCALPAGE
+    048: PUSH 0
+    054: PUSH 1
+    060: ASSIGN
+    062: POP
+    064: PUSHLOCALPAGE
+    066: PUSH 1
+    072: REF
+    074: PUSH -1
+    080: PUSH 2
+    086: DG_NEW_FROM_METHOD
+    088: DG_ASSIGN
+    090: DELETE
+    092: PUSHLOCALPAGE
+    094: PUSH 0
+    100: REF
+    102: IFZ 136
+    108: PUSHLOCALPAGE
+    110: PUSH 1
+    116: REF
+    118: PUSH -1
+    124: PUSH 3
+    130: DG_NEW_FROM_METHOD
+    132: DG_ASSIGN
+    134: DELETE
+    136: RETURN
+    138: ENDFUNC f
+    144: EOF test.jaf
+    150: FUNC NULL
+    156: EOF
+    000: FUNC f
+    006: PUSHLOCALPAGE
+    008: PUSH 0
+    014: PUSH 1
+    020: ASSIGN
+    022: POP
+    024: JUMP 44
+    030: FUNC <lambda : 1>
+    036: RETURN
+    038: ENDFUNC <lambda : 1>
+    044: PUSHLOCALPAGE
+    046: PUSH 1
+    052: REF
+    054: PUSH -1
+    060: PUSH 2
+    066: DG_NEW_FROM_METHOD
+    068: DG_ASSIGN
+    070: DELETE
+    072: PUSHLOCALPAGE
+    074: PUSH 0
+    080: REF
+    082: IFNZ 94
+    088: JUMP 142
+    094: JUMP 114
+    100: FUNC <lambda : 2>
+    106: RETURN
+    108: ENDFUNC <lambda : 2>
+    114: PUSHLOCALPAGE
+    116: PUSH 1
+    122: REF
+    124: PUSH -1
+    130: PUSH 3
+    136: DG_NEW_FROM_METHOD
+    138: DG_ASSIGN
+    140: DELETE
+    142: RETURN
+    144: ENDFUNC f
+    150: EOF test.jaf
+    156: FUNC NULL
+    162: EOF
+    |}]
+
+let%expect_test "v12 arguments of library functions" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "f")
+    ~hlls:
+      [
+        ( "Array.hll",
+          "void Free(ref array<hll_param> self);\n\
+           int Find(ref array<hll_param> self, hll_func Func);" );
+        ("String.hll", "int Length(ref string self);");
+        ("Delegate.hll", "void Set(ref unknown_delegate self, hll_func Func);");
+      ]
+    {|
+    delegate void D();
+    bool Odd(int x) { return x % 2; }
+    void g() {}
+    void f(array<string> a, D d) {
+      a.Find(&Odd);
+      "abc".Length();
+      d.Set("g");
+    }
+  |};
+  [%expect
+    {|
+    056: FUNC f
+    062: PUSHLOCALPAGE
+    064: PUSH 0
+    070: REF
+    072: PUSH -1
+    078: PUSH 1
+    084: CALLHLL library(0), library_function(1), 12
+    098: POP
+    100: S_PUSH "abc"
+    106: PUSHLOCALPAGE
+    108: PUSH 2
+    114: REF
+    116: DELETE
+    118: PUSHLOCALPAGE
+    120: SWAP
+    122: PUSH 2
+    128: SWAP
+    130: ASSIGN
+    132: CALLHLL library(1), library_function(0), -1
+    146: PUSHLOCALPAGE
+    148: PUSH 2
+    154: DUP2
+    156: REF
+    158: DELETE
+    160: PUSH -1
+    166: ASSIGN
+    168: POP
+    170: POP
+    172: PUSHLOCALPAGE
+    174: PUSH 1
+    180: REF
+    182: S_PUSH "g"
+    188: PUSH -1
+    194: SWAP
+    196: DG_STR_TO_METHOD delegate(0)
+    202: CALLHLL library(2), library_function(0), -1
+    216: RETURN
+    218: ENDFUNC f
     |}]

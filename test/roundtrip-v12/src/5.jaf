@@ -1,0 +1,82 @@
+int SumArray(ref array<int> Values)
+{
+	int Sum;
+	foreach (Value : Values) {
+		Sum += Value;
+	}
+	return Sum;
+}
+
+int SumReverse(array<int> Values)
+{
+	int Sum;
+	foreach_r (Value, i : Values) {
+		if (i == 0) {
+			break;
+		}
+		Sum += Value * i;
+	}
+	return Sum;
+}
+
+int Less(int a, int b)
+{
+	return a - b;
+}
+
+void OnNotify(int n)
+{
+	g_Count += n;
+}
+
+array<int> MakeArray()
+{
+	return [1, 2, 3];
+}
+
+void ArrayTest()
+{
+	array<int> a = [4, 5];
+	array<string> b[3];
+	a.PushBack(1);
+	a.Last() = 5;
+	b[0] = "x";
+	if (a.Find(2) >= 0 && !b.Empty()) {
+		SumArray(a);
+	}
+	foreach (s : b) {
+		s += "!";
+	}
+	foreach (x : MakeArray()) {
+		g_Count += x;
+	}
+	a.Sort(&Less);
+	int Base = SumArray([6, 7]);
+	int n = a.Numof((int v) => bool {
+		return v > Base;
+	});
+	n += b[0].Length();
+	[8, 9];
+}
+
+void DelegateTest(ref CPoint p)
+{
+	DG_Notify d = &OnNotify;
+	int Total;
+	d += p.Move;
+	d += (int n) => void {
+		DG_Notify e = (int m) => void {
+			Total += m;
+		};
+		e(n);
+	};
+	d -= &OnNotify;
+	d(3);
+	d = "OnNotify";
+	if (d.Exist(&OnNotify)) {
+		d.Erase(&OnNotify);
+		d.Clear();
+	}
+	g_Count = d.Numof();
+}
+

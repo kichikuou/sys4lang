@@ -11,6 +11,8 @@ public:
 	ref CPoint Self();
 	CPoint Copy();
 	void Link(ref CPoint Next);
+	void Move(int d);
+	void Each(ref array<int> Values);
 };
 
 class SPair {
@@ -19,3 +21,4 @@ public:
 	float B;
 };
 
+delegate void DG_Notify (int);

@@ -1,0 +1,4 @@
+int Numof(ref unknown_delegate self);
+bool Exist(ref unknown_delegate self, hll_func Func);
+void Erase(ref unknown_delegate self, hll_func Func);
+void Clear(ref unknown_delegate self);

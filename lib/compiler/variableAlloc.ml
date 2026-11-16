@@ -58,10 +58,13 @@ type consumer =
   | ReferenceArgument
   | ReferenceAssignment (* "<-", and the initializer of a reference variable *)
   | ReferenceReturn
+  | ForeachContainer
 
 let temporary_description = function
   | MemberObject -> "【 . 】の左辺"
-  | ReferenceArgument | ReferenceAssignment | ReferenceReturn -> "右辺値参照化用"
+  | ReferenceArgument | ReferenceAssignment | ReferenceReturn | ForeachContainer
+    ->
+      "右辺値参照化用"
 
 let local_variable ?(location = dummy_location) name ty =
   {
@@ -99,6 +102,39 @@ let returned_reference_name call_type =
       | _ -> Some f.name)
   | _ -> None
 
+(* The name of a type in the name of the temporary variable of an array
+   literal. *)
+let rec temporary_type_name = function
+  | Array t -> "array<" ^ temporary_type_name t ^ ">"
+  | Ref t -> "ref " ^ temporary_type_name t
+  | IFace _ as t -> "ref " ^ jaf_type_to_string t
+  | t -> jaf_type_to_string t
+
+(* True if the body of [f] refers to a local variable of a function that
+   encloses [f], also in a lambda in the body. *)
+let is_closure (f : fundecl) =
+  let visitor =
+    object
+      inherit ivisitor as super
+
+      (* The number of lambdas in [f] that enclose the expression. *)
+      val mutable depth = 0
+      val mutable found = false
+      method found = found
+
+      method! visit_expression e =
+        match e.node with
+        | Ident (_, CapturedVariable (d, _)) when d > depth -> found <- true
+        | Lambda _ ->
+            depth <- depth + 1;
+            super#visit_expression e;
+            depth <- depth - 1
+        | _ -> super#visit_expression e
+    end
+  in
+  List.iter (Option.value f.body ~default:[]) ~f:visitor#visit_statement;
+  visitor#found
+
 (* The AIN type of a local variable. A variable declared by "interface x =
    C(e)" holds an interface value. *)
 let ain_variable_type (v : variable) =
@@ -110,7 +146,9 @@ class variable_alloc_visitor ctx =
   object (self)
     inherit ivisitor as super
     val func_vars : variable list Stack.t = Stack.create ()
-    val scopes = Stack.create ()
+
+    (* The scopes of the current function. *)
+    val mutable scopes = Stack.create ()
     val mutable labels = Hashtbl.create (module String)
 
     (* The number in the name of the next temporary variable of AIN v8 and
@@ -289,10 +327,11 @@ class variable_alloc_visitor ctx =
       let v = self#add_temporary "<dummy : 右辺値参照化用>" ty in
       e.node <- DummyRef (v, value)
 
-    method private hold_arguments args (params : variable list) =
-      if List.length args = List.length params then
-        List.iter2_exn args params ~f:(fun arg param ->
-            match (arg, param.type_spec.ty) with
+    (* The arguments [args] passed to parameters of the types [types]. *)
+    method private hold_arguments args types =
+      if List.length args = List.length types then
+        List.iter2_exn args types ~f:(fun arg t ->
+            match (arg, t) with
             | Some a, Ref t when Ownership.is_object_type t ->
                 self#hold_reference_argument a
             | ( Some
@@ -358,7 +397,7 @@ class variable_alloc_visitor ctx =
              constructor. *)
           let v = self#new_temporary ts in
           List.iter args ~f:(Option.iter ~f:self#visit_expression);
-          self#hold_arguments args f.params;
+          self#hold_arguments args (TypeRules.parameter_types f args);
           expr.node <-
             DummyRef (v, { expr with node = Call (obj, args, call_type) })
       | _ -> (
@@ -370,16 +409,83 @@ class variable_alloc_visitor ctx =
                   self#hold_object MemberObject obj
               | _ -> ());
               Option.iter (callee call_type) ~f:(fun f ->
-                  self#hold_arguments args f.params);
+                  self#hold_arguments args (TypeRules.parameter_types f args));
               self#hold_returned_reference expr
           | Member (obj, _, (ClassVariable _ | ClassProperty _)) ->
               self#hold_object MemberObject obj
           | New ts ->
               let v = self#new_temporary ts in
               expr.node <- DummyRef (v, clone_expr expr)
+          | ArrayLiteral es ->
+              (* The array is a variable of the block, and is released at the
+                 end of the block. *)
+              self#hold_elements expr es;
+              let v =
+                self#add_temporary
+                  ("<dummy : new " ^ temporary_type_name expr.ty ^ ">")
+                  expr.ty
+              in
+              self#env#push_var v;
+              expr.node <- DummyRef (v, clone_expr expr)
           | _ -> ())
 
+    (* The elements of an array literal are passed as arguments of the
+       element type. *)
+    method private hold_elements (literal : expression) es =
+      match literal.ty with
+      | Array t ->
+          self#hold_arguments
+            (List.map es ~f:Option.some)
+            (List.map es ~f:(fun _ -> t))
+      | _ ->
+          compiler_bug "array literal of a non-array type"
+            (Some (ASTExpression literal))
+
+    (* The temporary variables of the container live until the end of the
+       statement. The variables are allocated in the order of the index, the
+       element, and the container. *)
+    method private visit_foreach stmt (fe : foreach) =
+      let keyword = if fe.reverse then "foreach_r" else "foreach" in
+      self#env#push;
+      self#visit_expression fe.container;
+      (match fe.container.node with
+      | Call _ when ctx.version >= 1200 ->
+          (* The container variable takes the new object. *)
+          ()
+      | _ -> self#hold_object ForeachContainer fe.container);
+      self#start_scope;
+      self#env#push;
+      let index =
+        match fe.index with
+        | Some v ->
+            self#env#push_var v;
+            self#visit_variable v;
+            v
+        | None -> self#add_temporary ("<dummy : " ^ keyword ^ "文のインデックス>") Int
+      in
+      self#env#push_var fe.elem;
+      self#visit_variable fe.elem;
+      let container_type =
+        match fe.container.ty with Ref _ as t -> t | t -> Ref t
+      in
+      let c =
+        self#add_temporary ("<dummy : " ^ keyword ^ "文のコンテナ>") container_type
+      in
+      let container =
+        { fe.container with node = DummyRef (c, clone_expr fe.container) }
+      in
+      self#visit_statement fe.body;
+      self#env#pop;
+      self#end_scope ScopeLoop;
+      self#env#pop;
+      stmt.node <- ForEach { fe with index = Some index; container }
+
     method! visit_statement stmt =
+      match stmt.node with
+      | ForEach fe when ctx.version >= 1100 -> self#visit_foreach stmt fe
+      | _ -> self#visit_other_statement stmt
+
+    method private visit_other_statement stmt =
       (match stmt.node with
       | Compound _ -> self#start_scope
       | While (_, _) | DoWhile (_, _) -> self#start_scope
@@ -412,7 +518,13 @@ class variable_alloc_visitor ctx =
           ()
       | Parameter | LocalVar -> (
           if not v.is_const then self#add_var v;
-          super#visit_variable v;
+          (match (v.kind, v.type_spec.ty, v.initval) with
+          | LocalVar, Array _, Some ({ node = ArrayLiteral es; _ } as e)
+            when ctx.version >= 1200 ->
+              (* The elements are pushed to the array of the variable. *)
+              List.iter es ~f:self#visit_expression;
+              self#hold_elements e es
+          | _ -> super#visit_variable v);
           match (v.kind, v.type_spec.ty, v.initval) with
           | LocalVar, Ref _, Some e when ctx.version >= 1100 ->
               self#hold_object ReferenceAssignment e
@@ -449,12 +561,20 @@ class variable_alloc_visitor ctx =
           }
         in
         let add_vars vars (a_f : Ain.Function.t) =
-          { a_f with vars = List.mapi vars ~f:conv_var }
+          {
+            a_f with
+            vars = List.mapi vars ~f:conv_var;
+            is_closure = is_closure f;
+          }
         in
+        (* A lambda has its own scopes. *)
+        let parent_scopes = scopes in
+        scopes <- Stack.create ();
         self#start_scope;
         super#visit_fundecl f;
         self#end_scope ScopeAnon;
         self#resolve_gotos;
+        scopes <- parent_scopes;
 
         (* write updated fundecl to ain file *)
         let vars = List.rev (Stack.pop_exn func_vars) in

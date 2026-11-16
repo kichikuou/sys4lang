@@ -31,6 +31,18 @@ void CPoint::Link(ref CPoint Next)
 	this.Next <- Next;
 }
 
+void CPoint::Move(int d)
+{
+	this.X += d;
+}
+
+void CPoint::Each(ref array<int> Values)
+{
+	Values.Sort((int a, int b) => int {
+		return a * this.X - b;
+	});
+}
+
 string Greet(string Name)
 {
 	string Text = "Hello, " + Name;
