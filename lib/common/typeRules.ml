@@ -338,9 +338,6 @@ let check_functype_compatible ctx parent functype (expr : expression) =
         type_error (FuncType functype) (Some expr) parent
   | Some _, String -> ()
   | Some _, NullType -> expr.ty <- FuncType functype
-  | None, (TyFunction _ | FuncType _ | String | NullType)
-    when ctx.loose_functype_check ->
-      ()
   | _ -> type_check ctx parent (FuncType functype) expr
 
 (* If [expr] names a function or a method that has overloads, makes it name
@@ -392,9 +389,6 @@ let check_delegate_compatible ctx parent delegate (expr : expression) =
   | None -> (
       match expr.ty with
       | Delegate None -> ()
-      | (TyMethod _ | TyFunction _ | Delegate _ | String | NullType)
-        when ctx.loose_functype_check ->
-          ()
       | _ -> type_check ctx parent (Delegate delegate) expr)
 
 (* True if [e] has the two words of an hll_func argument: an object and a
