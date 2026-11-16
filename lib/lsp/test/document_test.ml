@@ -420,3 +420,115 @@ let%expect_test "member initializers in the declaration" =
       };
     |};
   [%expect {| (7, 18) - (7, 29) Undefined variable: m_undefined |}]
+
+let%expect_test "lambda in a member initializer belongs to the class" =
+  analyze ~version:12
+    {|
+      delegate void D();
+      class C {
+      public:
+        D d = () => void { this.F(); };
+        void F() {}
+      };
+    |};
+  [%expect {| ok |}]
+
+let%expect_test "class converts to an interface of another document" =
+  let ctx = Jaf.create_context (Ain.create 12 0) in
+  let iface = "interface I { void F(); };" in
+  let cls = "class C implements I { public: void F() {} };" in
+  let user = "void test() { C c; I i = c; }" in
+  let iface_doc = Document.create ctx ~fname:"i.jaf" iface in
+  let cls_doc = Document.create ctx ~fname:"c.jaf" cls in
+  let user_doc = Document.create ctx ~fname:"user.jaf" user in
+  print_errors user_doc;
+  Document.create ctx ~fname:"i.jaf" ~previous:iface_doc iface |> ignore;
+  Document.create ctx ~fname:"c.jaf" ~previous:cls_doc cls |> ignore;
+  print_errors (Document.create ctx ~fname:"user.jaf" ~previous:user_doc user);
+  [%expect {|
+    ok
+    ok
+    |}]
+
+let%expect_test "method definition with an instance in its signature" =
+  let ctx = Jaf.create_context (Ain.create 12 0) in
+  let decls =
+    "class Pair<A, B> { public: A a; B b; };\n\
+     class C { public: void f(ref array<Pair<int, string> > l); };"
+  in
+  let defs = "void C::f(ref array<Pair<int, string> > l) {}" in
+  print_errors (Document.create ctx ~fname:"decls.jaf" decls);
+  let doc = Document.create ctx ~fname:"defs.jaf" defs in
+  print_errors doc;
+  print_errors (Document.create ctx ~fname:"defs.jaf" ~previous:doc defs);
+  [%expect {|
+    ok
+    ok
+    ok
+    |}]
+
+let%expect_test "changed class template remakes its instances" =
+  let ctx = Jaf.create_context (Ain.create 12 0) in
+  let user = "void test() { Box<int> b; b.value = 1; }" in
+  let lib =
+    Document.create ctx ~fname:"lib.jaf" "class Box<T> { public: T value; };"
+  in
+  let user_doc = Document.create ctx ~fname:"user.jaf" user in
+  print_errors user_doc;
+  let lib =
+    Document.create ctx ~fname:"lib.jaf" ~previous:lib
+      "class Box<T> { public: T item; };"
+  in
+  print_errors lib;
+  let user_doc =
+    Document.create ctx ~fname:"user.jaf" ~previous:user_doc user
+  in
+  print_errors user_doc;
+  let lib = Document.create ctx ~fname:"lib.jaf" ~previous:lib "" in
+  print_errors lib;
+  let user_doc =
+    Document.create ctx ~fname:"user.jaf" ~previous:user_doc user
+  in
+  print_errors user_doc;
+  Document.create ctx ~fname:"lib.jaf" ~previous:lib
+    "class Box<T> { public: T value; };"
+  |> print_errors;
+  print_errors (Document.create ctx ~fname:"user.jaf" ~previous:user_doc user);
+  [%expect
+    {|
+    ok
+    ok
+    Undefined variable: Box<int>.value
+    ok
+    Undefined template: Box
+    ok
+    ok
+    |}]
+
+let%expect_test "changed function template remakes its instances" =
+  let ctx = Jaf.create_context (Ain.create 12 0) in
+  let user = "void test() { int i = Id<int>(1); }" in
+  let lib = Document.create ctx ~fname:"lib.jaf" "T Id<T>(T x) { return x; }" in
+  let user_doc = Document.create ctx ~fname:"user.jaf" user in
+  print_errors user_doc;
+  let lib =
+    Document.create ctx ~fname:"lib.jaf" ~previous:lib
+      "T Id<T>(T x) { return x; }"
+  in
+  print_errors lib;
+  let user_doc =
+    Document.create ctx ~fname:"user.jaf" ~previous:user_doc user
+  in
+  print_errors user_doc;
+  Document.create ctx ~fname:"lib.jaf" ~previous:lib
+    "T Id<T>(T x, T y) { return x; }"
+  |> print_errors;
+  print_errors (Document.create ctx ~fname:"user.jaf" ~previous:user_doc user);
+  [%expect
+    {|
+    ok
+    ok
+    ok
+    ok
+    Wrong number of arguments to function Id<int> (expected 2; got 1)
+    |}]

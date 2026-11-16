@@ -85,11 +85,30 @@ let initialize proj pje_path =
 let resolve_source_path proj fname =
   Stdlib.Filename.concat proj.pje.source_dir fname
 
+(* The import name of the .hll file [path] in the project. *)
+let hll_import_name proj path =
+  List.find_map (Pje.collect_sources proj.pje) ~f:(function
+    | Hll (fname, import_name)
+      when String.equal
+             (backslash_to_slash (resolve_source_path proj fname))
+             (backslash_to_slash path) ->
+        Some import_name
+    | _ -> None)
+
 let update_document proj ~path contents =
   let previous = find_document proj path in
+  let hll_import_name =
+    match previous with
+    | Some doc -> doc.import_name
+    | None -> hll_import_name proj path
+  in
   let doc =
-    Document.create proj.ctx ~fname:path ?previous
-      ~predefined:predefined_constants contents
+    match hll_import_name with
+    | Some _ ->
+        Document.create proj.ctx ~fname:path ?hll_import_name ?previous contents
+    | None ->
+        Document.create proj.ctx ~fname:path ?previous
+          ~predefined:predefined_constants contents
   in
   set_document proj path doc;
   List.map doc.errors ~f:(fun (range, message) ->
@@ -110,9 +129,13 @@ let initial_scan proj =
           Document.parse proj.ctx ~fname:path ~hll_import_name
             (proj.read_file path |> to_utf8)
       | Include _ -> failwith "unexpected include")
-  |> List.iter ~f:(fun doc ->
+  |> fun docs ->
+  List.iter docs ~f:(fun doc ->
       Document.resolve ~decl_only:true doc;
-      set_document proj doc.path doc)
+      set_document proj doc.path doc);
+  (* The interfaces of a class are defined after the types of all files are
+     resolved. The errors of the files that are not open are not reported. *)
+  List.iter docs ~f:Document.define
 
 let rec jaf_base_type = function
   | Jaf.Ref t | Jaf.Array t | Jaf.VarRef t -> jaf_base_type t

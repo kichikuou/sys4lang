@@ -555,6 +555,15 @@ let number_of_name numbering name =
       numbering.next <- n + 1;
       n)
 
+(* An instance of a class template or a delegate template: the name of the
+   template, the type arguments, and the declarations of the instance before
+   registration. *)
+type type_instance = {
+  template : string;
+  args : jaf_type list;
+  mutable decls : declaration list;
+}
+
 (* The templates, and their instances. A template is not type-checked; an
    instance is a copy of it with the type arguments in place of the type
    parameters, and is an ordinary declaration. *)
@@ -570,9 +579,9 @@ type templates = {
   (* The declarations of the instances that the later passes have not
      processed. Whoever makes instances takes them from here. *)
   pending : declaration list Queue.t;
-  (* The name of the template and the type arguments of each instance of a
-     class template or a delegate template, newest first. *)
-  mutable type_instances : (string * jaf_type list) list;
+  (* The instances of class templates and delegate templates by their
+     names. *)
+  type_instances : (string, type_instance) Hashtbl.t;
   (* The instances of function templates and method templates by their AIN
      names, with the template entries that they are made from. *)
   function_instances : (string, (function_entry * fundecl) list) Hashtbl.t;
@@ -1239,7 +1248,7 @@ let create_context ?(constants : variable list = []) ain =
         delegates = Hashtbl.create (module String);
         function_templates = Hashtbl.create (module String);
         pending = Queue.create ();
-        type_instances = [];
+        type_instances = Hashtbl.create (module String);
         function_instances = Hashtbl.create (module String);
       };
   }

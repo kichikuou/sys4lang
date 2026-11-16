@@ -23,8 +23,8 @@ open CompileError
 
 (* The type as it is written in the source. The declarations of a function are
    compared in this form, because registration can precede or follow the
-   resolution of the other declaration. "ref I" and "I" are the same type if I
-   is an interface. *)
+   resolution of the other declaration. A name with type arguments is the name
+   of the instance. "ref I" and "I" are the same type if I is an interface. *)
 let rec source_type ctx = function
   | Struct (name, _)
   | IFace (name, _)
@@ -33,6 +33,8 @@ let rec source_type ctx = function
   | Delegate (Some (name, _)) ->
       Unresolved name
   | IMainSystem -> Unresolved "IMainSystem"
+  | UnresolvedGeneric (name, args) ->
+      Unresolved (Template.instance_name name args)
   | Ref t -> (
       match source_type ctx t with
       | Unresolved name as t
@@ -511,10 +513,26 @@ let remove_function table name (f : fundecl) =
       in
       if List.is_empty entries then None else Some entries)
 
+(* Removes the instances that are made from the function template or the
+   method template whose declaration or definition is [f]. *)
+let remove_function_instances ctx (f : fundecl) =
+  let made_from_f ((e : function_entry), _) =
+    Option.exists e.decl ~f:(phys_equal f)
+    || Option.exists e.def ~f:(phys_equal f)
+  in
+  Hashtbl.filter_map_inplace ctx.templates.function_instances
+    ~f:(fun instances ->
+      let removed, kept = List.partition_tf instances ~f:made_from_f in
+      List.iter removed ~f:(fun (_, (i : fundecl)) ->
+          remove_function ctx.functions (mangled_name i) i);
+      if List.is_empty kept then None else Some kept)
+
 let unregister_function ctx (f : fundecl) =
   if List.is_empty f.type_params then
     remove_function ctx.functions (mangled_name f) f
-  else remove_function ctx.templates.function_templates (template_key f) f
+  else (
+    remove_function_instances ctx f;
+    remove_function ctx.templates.function_templates (template_key f) f)
 
 let unregister_declaration ctx decl =
   let unregister_globals (ds : vardecls) =
@@ -645,11 +663,10 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
           (Hashtbl.mem ctx.structs instance
           || Hashtbl.mem ctx.delegates instance)
       then (
-        let decls =
-          register ctx (instance_declarations ctx name args ts.location)
-        in
-        ctx.templates.type_instances <-
-          (name, args) :: ctx.templates.type_instances;
+        let decls = instance_declarations ctx name args ts.location in
+        Hashtbl.set ctx.templates.type_instances ~key:instance
+          ~data:{ template = name; args; decls };
+        let decls = register ctx decls in
         resolve decls;
         Queue.enqueue ctx.templates.pending decls);
       instance
@@ -675,7 +692,8 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
       | Generic (e, _) -> self#visit_expression e
       | _ -> super#visit_expression e
 
-    (* A lambda belongs to the class of the enclosing function. *)
+    (* A lambda belongs to the class of the enclosing function. A lambda in
+       the initializer of a member belongs to the class of the member. *)
     method! visit_fundecl decl =
       (if decl.is_lambda then
          match self#env#current_function with
@@ -683,7 +701,13 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
              decl.class_name <- parent.class_name;
              decl.class_index <- parent.class_index;
              decl.is_static <- parent.is_static
-         | None -> ());
+         | None ->
+             Option.iter
+               (Option.bind self#current_struct_name
+                  ~f:(Hashtbl.find ctx.structs))
+               ~f:(fun s ->
+                 decl.class_name <- Some s.name;
+                 decl.class_index <- Some s.index));
       super#visit_fundecl decl
 
     (* An accessor takes and returns an object by reference, whether the
@@ -707,6 +731,52 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
    must be registered. *)
 let rec resolve ctx decls =
   (new type_resolve_visitor ctx ~resolve:(resolve ctx))#visit_toplevel decls
+
+(* The class templates and the delegate templates that [decls] declare, and
+   the class templates whose methods [decls] define. *)
+let type_templates decls =
+  List.filter_map decls ~f:(function
+    | StructDef s when not (List.is_empty s.type_params) -> Some s.name
+    | DelegateDef f when is_template_function f -> Some f.name
+    | Function f when not (List.is_empty f.class_type_params) ->
+        fst (Util.parse_qualified_name f.name)
+    | _ -> None)
+
+(* Makes the instances of the templates [names] again from the templates in
+   the template table, and puts their declarations in the queue of the
+   instances. Returns the errors. An instance whose template is not in the
+   table, or that has errors, has no declarations in the context; a type that
+   refers to it makes it again. *)
+let remake_instances ctx names =
+  let remake i =
+    let template_loc =
+      match
+        ( Hashtbl.find ctx.templates.classes i.template,
+          Hashtbl.find ctx.templates.delegates i.template )
+      with
+      | Some t, _ -> Some t.loc
+      | None, Some t -> Some t.loc
+      | None, None -> None
+    in
+    Option.iter template_loc ~f:(fun loc ->
+        i.decls <- instance_declarations ctx i.template i.args loc;
+        let decls = register ctx i.decls in
+        resolve ctx decls;
+        Queue.enqueue ctx.templates.pending decls)
+  in
+  (* Resolving an instance can add instances to the table. *)
+  Hashtbl.data ctx.templates.type_instances
+  |> List.filter ~f:(fun i -> List.mem names i.template ~equal:String.equal)
+  |> List.filter_map ~f:(fun i ->
+      unregister ctx i.decls;
+      i.decls <- [];
+      try
+        remake i;
+        None
+      with Compile_error e ->
+        unregister ctx i.decls;
+        i.decls <- [];
+        Some e)
 
 (* The function templates or the method templates of [key] in the template
    table that take [n] type arguments. *)

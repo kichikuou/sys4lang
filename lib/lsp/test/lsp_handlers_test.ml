@@ -26,6 +26,13 @@ let%expect_test "AIN version from PJE" =
   load_jaf proj (testdir_path [ "src"; "completion_globals.jaf" ]) |> ignore;
   [%expect {| |}]
 
+let%expect_test "open an HLL file" =
+  let proj = initialize_project ~pje:"completion.pje" () in
+  load_jaf proj (testdir_path [ "src"; "MyLib.hll" ]) |> ignore;
+  load_jaf proj (testdir_path [ "src"; "MyLib.hll" ]) |> ignore;
+  load_jaf proj (testdir_path [ "src"; "completion.jaf" ]) |> ignore;
+  [%expect {| |}]
+
 let%expect_test "get_hover" =
   let proj = initialize_project () in
   let path = testdir_path [ "src"; "hover.jaf" ] in

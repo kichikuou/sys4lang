@@ -59,6 +59,7 @@ type t = {
   import_name : string option;
   lexbuf : Lexing.lexbuf;
   toplevel : Jaf.declaration list;
+  registered : Jaf.declaration list;
   last_good_toplevel : Jaf.declaration list;
   last_good_lexbuf : Lexing.lexbuf;
   mutable last_good_library : Jaf.library option;
@@ -68,15 +69,32 @@ type t = {
 
 external reraise : exn -> 'a = "%reraise"
 
-let make_error lexbuf exn =
-  let make (lexbuf : Lexing.lexbuf) loc message =
-    let range = to_lsp_range lexbuf.lex_buffer loc in
-    (range, message)
+(* The diagnostics of [exn] in the text of [lexbuf]. An error in another file
+   is at the start of the text, with the name of the file. *)
+let make_errors (lexbuf : Lexing.lexbuf) exn =
+  let origin = Lsp.Types.Position.create ~line:0 ~character:0 in
+  let at_origin message =
+    (Lsp.Types.Range.create ~start:origin ~end_:origin, message)
+  in
+  let make ((start, _) as loc) message =
+    if String.equal start.Lexing.pos_fname lexbuf.lex_curr_p.pos_fname then
+      (to_lsp_range lexbuf.lex_buffer loc, message)
+    else if String.is_empty start.pos_fname then at_origin message
+    else
+      at_origin
+        (Printf.sprintf "%s:%d: %s"
+           (Stdlib.Filename.basename start.pos_fname)
+           start.pos_lnum message)
+  in
+  let rec of_error : CompileError.compile_error -> _ = function
+    | Error (msg, loc) -> [ make loc msg ]
+    | Message msg -> [ at_origin msg ]
+    | ErrorList errors -> List.concat_map errors ~f:of_error
   in
   match exn with
   | Lexer.Error | Parser.Error ->
-      make lexbuf (lexbuf.lex_start_p, lexbuf.lex_curr_p) "Syntax error."
-  | CompileError.Compile_error (Error (msg, loc)) -> make lexbuf loc msg
+      [ make (lexbuf.lex_start_p, lexbuf.lex_curr_p) "Syntax error." ]
+  | CompileError.Compile_error e -> of_error e
   | e -> reraise e
 
 let has_syntax_error doc = not (phys_equal doc.lexbuf doc.last_good_lexbuf)
@@ -107,8 +125,26 @@ let hide_predefined (ctx : Jaf.context) predefined decls =
     | GlobalGroup gg -> List.iter gg.vardecls ~f:hide
     | _ -> ())
 
-(* An error in a declaration does not stop the registration of the other
-   declarations. *)
+(* Runs [f] on each element of [l], and returns the elements for which [f]
+   fails, and the errors. *)
+let partition_errors lexbuf l ~f =
+  let errors = Queue.create () in
+  let failed =
+    List.filter l ~f:(fun x ->
+        try
+          f x;
+          false
+        with e ->
+          Queue.enqueue_all errors (make_errors lexbuf e);
+          true)
+  in
+  (failed, Queue.to_list errors)
+
+let is_template : Jaf.declaration -> bool = function
+  | StructDef s -> not (List.is_empty s.type_params)
+  | Function f | DelegateDef f -> Declarations.is_template_function f
+  | _ -> false
+
 let parse (ctx : Jaf.context) ~fname ?hll_import_name ?previous
     ?(predefined = []) text =
   let lexbuf = Lexing.from_string text in
@@ -120,28 +156,52 @@ let parse (ctx : Jaf.context) ~fname ?hll_import_name ?previous
   | toplevel ->
       Option.iter previous ~f:unregister;
       hide_predefined ctx predefined toplevel;
-      (* The templates are registered, and are not analyzed. *)
-      let errors = Queue.create () in
-      let registered =
-        if Option.is_some hll_import_name then toplevel
+      (* The templates are registered, and are not analyzed. A declaration
+         that has an error stays in [toplevel], unless it is a template. *)
+      let results =
+        if Option.is_some hll_import_name then
+          List.map toplevel ~f:(fun d -> Ok [ d ])
         else
-          List.concat_map toplevel ~f:(fun decl ->
-              try Declarations.register ctx [ decl ]
-              with e ->
-                Queue.enqueue errors (make_error lexbuf e);
-                [ decl ])
+          List.map toplevel ~f:(fun d ->
+              match Declarations.register ctx [ d ] with
+              | decls -> Ok decls
+              | exception e -> Error (d, make_errors lexbuf e))
       in
-      let errors = Queue.to_list errors in
+      (* The instances of the templates that the text changes are made again
+         from the new templates. *)
+      let changed =
+        Declarations.type_templates
+          (toplevel
+          @ Option.value_map previous ~default:[] ~f:(fun p ->
+              p.last_good_toplevel))
+      in
+      let instance_errors =
+        if List.is_empty changed then []
+        else
+          List.concat_map (Declarations.remake_instances ctx changed)
+            ~f:(fun e -> make_errors lexbuf (CompileError.Compile_error e))
+      in
       {
         ctx;
         path = fname;
         import_name = hll_import_name;
         lexbuf;
-        toplevel = registered;
+        toplevel =
+          List.concat_map results ~f:(function
+            | Ok decls -> decls
+            | Error (d, _) -> if is_template d then [] else [ d ]);
+        registered =
+          List.concat_map results ~f:(function
+            | Ok decls -> decls
+            | Error _ -> []);
         last_good_toplevel = toplevel;
         last_good_lexbuf = lexbuf;
         last_good_library = None;
-        errors;
+        errors =
+          List.concat_map results ~f:(function
+            | Ok _ -> []
+            | Error (_, errors) -> errors)
+          @ instance_errors;
         fully_resolved = false;
       }
   | exception e ->
@@ -159,35 +219,63 @@ let parse (ctx : Jaf.context) ~fname ?hll_import_name ?previous
         import_name = hll_import_name;
         lexbuf;
         toplevel = [];
+        registered = [];
         last_good_toplevel;
         last_good_lexbuf;
         last_good_library;
-        errors = [ make_error lexbuf e ];
+        errors = make_errors lexbuf e;
         fully_resolved = false;
       }
 
-let resolve ?(decl_only = false) doc =
+(* Defines the classes of [decls] and of the instances that are made since the
+   last call, and returns the errors. *)
+let define_classes ctx lexbuf decls =
+  let define decls =
+    snd
+      (partition_errors lexbuf decls ~f:(fun d ->
+           Declarations.define_classes ctx [ d ]))
+  in
+  let errors = define decls in
+  errors @ define (List.concat (Declarations.take_instances ctx))
+
+let define doc =
   if not (has_syntax_error doc) then
-    try
-      (match doc.import_name with
-      | None ->
-          Declarations.resolve doc.ctx doc.toplevel;
-          if not decl_only then
-            doc.errors <-
-              doc.errors
-              @ (TypeAnalysis.check_types doc.ctx doc.toplevel
-                |> List.map ~f:(fun ce ->
-                    make_error doc.lexbuf (CompileError.Compile_error ce)))
-      | Some import_name ->
-          let hll_name = Stdlib.Filename.(chop_extension (basename doc.path)) in
+    ignore (define_classes doc.ctx doc.lexbuf doc.registered)
+
+let resolve ?(decl_only = false) doc =
+  if not (has_syntax_error doc) then (
+    let add_errors errors = doc.errors <- doc.errors @ errors in
+    (match doc.import_name with
+    | None ->
+        let failed, errors =
+          partition_errors doc.lexbuf doc.toplevel ~f:(fun d ->
+              Declarations.resolve doc.ctx [ d ])
+        in
+        add_errors errors;
+        let resolved decls =
+          List.filter decls ~f:(fun d ->
+              not (List.mem failed d ~equal:phys_equal))
+        in
+        if not decl_only then (
+          add_errors
+            (define_classes doc.ctx doc.lexbuf (resolved doc.registered));
+          add_errors
+            (List.concat_map
+               (TypeAnalysis.check_types doc.ctx (resolved doc.toplevel))
+               ~f:(fun ce ->
+                 make_errors doc.lexbuf (CompileError.Compile_error ce)));
+          add_errors (define_classes doc.ctx doc.lexbuf []))
+    | Some import_name -> (
+        let hll_name = Stdlib.Filename.(chop_extension (basename doc.path)) in
+        try
           Declarations.resolve_hll doc.ctx doc.toplevel;
           if Option.is_none doc.last_good_library then
             doc.last_good_library <-
               Some
                 (Declarations.register_library doc.ctx doc.toplevel ~hll_name
-                   ~import_name));
-      if not decl_only then doc.fully_resolved <- true
-    with e -> doc.errors <- doc.errors @ [ make_error doc.lexbuf e ]
+                   ~import_name)
+        with e -> add_errors (make_errors doc.lexbuf e)));
+    if not decl_only then doc.fully_resolved <- true)
 
 let create ctx ~fname ?hll_import_name ?(decl_only = false) ?previous
     ?predefined text =

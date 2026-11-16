@@ -8,6 +8,9 @@ type t = {
   (* The declarations of the current text. Empty while the text has a syntax
      error. *)
   toplevel : Common.Jaf.declaration list;
+  (* The declarations of [toplevel] that are registered without errors,
+     without the templates. *)
+  registered : Common.Jaf.declaration list;
   (* The declarations of the last text that had no syntax error, the
      lex_buffer that they were produced from, and the library that the
      declarations of a .hll file make. The context has these declarations and
@@ -22,8 +25,10 @@ type t = {
 
 (* Parses the text, and registers its declarations in place of the declarations
    of [previous]. If the text has a syntax error, the declarations of
-   [previous] stay registered. A global declaration replaces the constant of
-   the same name in [predefined]. *)
+   [previous] stay registered. An error in a declaration does not stop the
+   registration of the other declarations. A global declaration replaces the
+   constant of the same name in [predefined]. The instances of the templates
+   that the text declares, or that [previous] declared, are made again. *)
 val parse :
   Common.Jaf.context ->
   fname:string ->
@@ -34,8 +39,15 @@ val parse :
   t
 
 (* Resolves the types of the declarations, and registers the library of a .hll
-   file. Unless [decl_only] is true, checks the types of function bodies. *)
+   file. Unless [decl_only] is true, defines the classes and the instances of
+   the templates, and checks the types of the declarations that are resolved
+   without errors. *)
 val resolve : ?decl_only:bool -> t -> unit
+
+(* Defines the classes of the declarations and of the instances of the
+   templates that are made since the last definition, and discards the
+   errors. *)
+val define : t -> unit
 
 val create :
   Common.Jaf.context ->
