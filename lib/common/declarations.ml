@@ -650,8 +650,8 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
         in
         ctx.templates.type_instances <-
           (name, args) :: ctx.templates.type_instances;
-        Queue.enqueue ctx.templates.pending decls;
-        resolve decls);
+        resolve decls;
+        Queue.enqueue ctx.templates.pending decls);
       instance
 
     method! visit_type_specifier ts =
@@ -751,10 +751,11 @@ let function_instance ctx (entry : function_entry) args loc =
       Queue.enqueue ctx.templates.pending [ Function f ];
       f
 
-(* Takes the declarations of the template instances that are made since the
-   last call. *)
+(* Takes the template instances that are made since the last call. Each
+   element is the declarations of an instance. An instance of a class template
+   or a delegate template follows the instances that its declarations make. *)
 let take_instances ctx =
-  let instances = List.concat (Queue.to_list ctx.templates.pending) in
+  let instances = Queue.to_list ctx.templates.pending in
   Queue.clear ctx.templates.pending;
   instances
 

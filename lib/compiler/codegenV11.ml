@@ -2419,8 +2419,10 @@ class jaf_compiler ctx debug_info =
         self#compile_function a.func;
         in_auto_accessor <- false)
 
-    (** Compiles the declarations of a source file. *)
-    method compile ?(eof = true) jaf_name (decls : declaration list) =
+    (** Compiles the declarations of a source file, and ends the code with the
+        EOF instruction that [eof] gives. *)
+    method compile ?(eof : CodeWriter.eof = fun ~has_code:_ -> None)
+        (decls : declaration list) =
       let compile_decl = function
         | Jaf.Function f -> self#compile_function f
         | StructDef d ->
@@ -2438,9 +2440,9 @@ class jaf_compiler ctx debug_info =
             compiler_bug "anonymous enum" (Some (ASTDeclaration d))
       in
       List.iter decls ~f:compile_decl;
-      if eof then self#write_eof jaf_name;
+      self#write_eof eof;
       self#write_buffer
   end
 
-let compile ?eof ctx jaf_name decls debug_info =
-  (new jaf_compiler ctx debug_info)#compile ?eof jaf_name decls
+let compile ?eof ctx decls debug_info =
+  (new jaf_compiler ctx debug_info)#compile ?eof decls

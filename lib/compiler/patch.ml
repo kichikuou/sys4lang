@@ -910,7 +910,7 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
     if not (List.is_empty block) then (
       SanityCheck.check_invariants ctx block;
       DebugInfo.begin_source debug_info debug_path;
-      Compile.generate_code ~eof:false ctx "" block debug_info)
+      Compile.generate_code ctx block debug_info)
   in
   List.iter (selected_bodies entries) ~f:(fun (src, block) ->
       compile_block src.debug_path block);

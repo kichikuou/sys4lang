@@ -37,6 +37,10 @@ type label_data = {
   mutable gotos : (int * statement) list;
 }
 
+(* The operand of the EOF instruction at the end of the code of a source file,
+   from whether the file has code. [None] is no EOF instruction. *)
+type eof = has_code:bool -> int option
+
 (* Writes the code of a source file to the AIN: instructions and their
    addresses, the CRC and the table entry of each function, debug information,
    labels, scopes, and the switch and string tables. A code generator inherits
@@ -325,10 +329,11 @@ class virtual code_writer ctx debug_info =
         start_address <- current_address)
 
     (** Emit the EOF instruction that ends the code of a source file. *)
-    method write_eof jaf_name =
+    method write_eof (eof : eof) =
       if Ain.version_gte ctx.ain (1, 0) then
-        let jaf_name = String.tr ~target:'/' ~replacement:'\\' jaf_name in
-        self#write_instruction1 EOF (Ain.add_file ctx.ain jaf_name)
+        Option.iter
+          (eof ~has_code:(current_address > start_address))
+          ~f:(self#write_instruction1 EOF)
 
     (** Emit a function, and write its address and CRC to the function table.
         [body] emits the code between FUNC and ENDFUNC. *)

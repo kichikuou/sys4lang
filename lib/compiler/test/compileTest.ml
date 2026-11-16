@@ -46,7 +46,11 @@ let arg_to_string dasm ain (argtype : Bytecode.argtype) arg =
         (Bytecode.syscall_of_int (Int32.to_int_exn arg))
   | Library -> sprintf "library(%ld)" arg
   | LibraryFunction -> sprintf "library_function(%ld)" arg
-  | File -> Ain.get_file ain (Int32.to_int_exn arg) |> Option.value_exn
+  | File -> (
+      (* AIN v12 has no file name table. *)
+      match Ain.get_file ain (Int32.to_int_exn arg) with
+      | Some name -> name
+      | None -> Int32.to_string arg)
   | Delegate -> sprintf "delegate(%ld)" arg
   | Switch -> sprintf "switch(%ld)" arg
 
@@ -2497,9 +2501,8 @@ let%expect_test "placement of lambdas" =
     140: DELETE
     142: RETURN
     144: ENDFUNC f
-    150: EOF test.jaf
+    150: EOF 0
     156: FUNC NULL
-    162: EOF
     |}]
 
 let%expect_test "v12 arguments of library functions" =

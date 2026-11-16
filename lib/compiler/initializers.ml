@@ -24,7 +24,7 @@ open Jaf
    tables, it also assigns the initial values of the variables. The functions
    are registered and laid out as ordinary functions. *)
 
-let make_stmt node = { node; delete_vars = []; loc = dummy_location }
+let make_stmt ?(loc = dummy_location) node = { node; delete_vars = []; loc }
 
 (* Array.Alloc of AIN v11+ takes four dimensions. -1 fills the unused ones. *)
 let array_alloc_stmt ctx (v : variable) =
@@ -53,7 +53,7 @@ let initializer_stmt ctx (v : variable) lhs =
       v.initval <- None;
       let lhs = make_expr ~loc:v.location lhs in
       Some
-        (make_stmt
+        (make_stmt ~loc:v.location
            (match v.type_spec.ty with
            | Ref _ | IFace _ -> RefAssign (lhs, e)
            | _ -> Expression (make_expr ~loc:e.loc (Assign (EqAssign, lhs, e)))))
