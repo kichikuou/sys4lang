@@ -6,4 +6,5 @@ Source = {
 	"3.jaf",
 	"4.jaf",
 	"5.jaf",
+	"6.jaf",
 }

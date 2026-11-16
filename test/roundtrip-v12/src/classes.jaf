@@ -21,4 +21,50 @@ public:
 	float B;
 };
 
+class CGauge {
+public:
+	int Value { get; set; } = 10;
+	string Label { get; set; }
+	SPair Pair { get; set; }
+	ref CPoint Origin { get; set; }
+	int Max { get; } = 100;
+
+	int m_Half;
+
+	int Doubled {
+		get {
+			return this.m_Half * 2;
+		}
+		set {
+			this.m_Half = value / 2;
+		}
+	}
+	int Level {
+		get; set;
+		preset {
+			if (newValue > this.Max) {
+				newValue = this.Max;
+			}
+		}
+		postset {
+			g_Count += oldValue;
+		}
+	}
+	SPair Last {
+		get; set;
+		postset {
+			g_Count += oldValue.A;
+		}
+	}
+	event DG_Notify Changed;
+	event DG_Notify Moved { add; remove; }
+	event DG_Notify Reset {
+		post {
+			this.Value = 0;
+		}
+	}
+
+	void Update(int n);
+};
+
 delegate void DG_Notify (int);

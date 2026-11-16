@@ -78,6 +78,21 @@ let binary (ty : jaf_type) (op : binary_op) =
   | FuncType _, NEqual -> Some NOTE
   | _ -> None
 
+(* The binary operator of a compound assignment operator. *)
+let binary_op_of_assign (op : assign_op) =
+  match op with
+  | PlusAssign -> Some Plus
+  | MinusAssign -> Some Minus
+  | TimesAssign -> Some Times
+  | DivideAssign -> Some Divide
+  | ModuloAssign -> Some Modulo
+  | OrAssign -> Some BitOr
+  | XorAssign -> Some BitXor
+  | AndAssign -> Some BitAnd
+  | LShiftAssign -> Some LShift
+  | RShiftAssign -> Some RShift
+  | EqAssign | CharAssign -> None
+
 (* The instruction for an assignment of a number of type [ty]. *)
 let assign (op : assign_op) (ty : jaf_type) =
   match (op, ty) with

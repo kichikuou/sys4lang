@@ -2563,3 +2563,353 @@ let%expect_test "v12 arguments of library functions" =
     216: RETURN
     218: ENDFUNC f
     |}]
+
+let%expect_test "v12 set accessors" =
+  compile_test ~ain_version:(12, 0)
+    ~print:(fun ain ->
+      print_function "C@F" ain;
+      print_function "C@RI::get" ain)
+    {|
+    class S { public: int x; };
+    class C {
+    public:
+      int I { get; set; }
+      string Str { get; set; }
+      S St { get; set; }
+      ref S RS { get; set; }
+      ref int RI { get; set; }
+      void F(int n, string s, S v);
+    };
+    void C::F(int n, string s, S v) {
+      this.I = n;
+      this.Str = s;
+      this.St = v;
+      this.RS <- v;
+      this.RI <- n;
+    }
+  |};
+  [%expect
+    {|
+    326: FUNC C@F
+    332: PUSHSTRUCTPAGE
+    334: PUSH 2
+    340: PUSHLOCALPAGE
+    342: PUSH 0
+    348: REF
+    350: DUP_X2
+    352: CALLMETHOD 1
+    358: POP
+    360: PUSHSTRUCTPAGE
+    362: PUSH 4
+    368: PUSHLOCALPAGE
+    370: PUSH 1
+    376: REF
+    378: A_REF
+    380: DUP_X2
+    382: A_REF
+    384: CALLMETHOD 1
+    390: DELETE
+    392: PUSHSTRUCTPAGE
+    394: PUSH 6
+    400: PUSHLOCALPAGE
+    402: PUSH 2
+    408: REF
+    410: A_REF
+    412: DUP_X2
+    414: CALLMETHOD 1
+    420: DELETE
+    422: PUSHSTRUCTPAGE
+    424: PUSH 8
+    430: PUSHLOCALPAGE
+    432: PUSH 2
+    438: REF
+    440: CALLMETHOD 1
+    446: PUSHSTRUCTPAGE
+    448: PUSH 10
+    454: PUSHLOCALPAGE
+    456: PUSH 0
+    462: CALLMETHOD 2
+    468: RETURN
+    246: FUNC C@RI::get
+    252: PUSHSTRUCTPAGE
+    254: PUSH 4
+    260: REFREF
+    262: DUP_U2
+    264: SP_INC
+    266: RETURN
+    268: PUSH -1
+    274: PUSH 0
+    280: RETURN
+    |}]
+
+let%expect_test "v11 set accessors of value properties" =
+  compile_test ~ain_version:(11, 0) ~print:(print_function "C@F")
+    {|
+    class S { public: int x; };
+    delegate void D(int a);
+    S MakeS() { S s; return s; }
+    class C {
+    public:
+      S St { get; set; }
+      D Dg { get; set; }
+      void H(int a) {}
+      void F();
+    };
+    void C::F() {
+      this.St = MakeS();
+      this.Dg = this.H;
+    }
+  |};
+  [%expect
+    {|
+    182: FUNC C@F
+    188: PUSHSTRUCTPAGE
+    190: PUSH 3
+    196: CALLFUNC MakeS
+    202: PUSHLOCALPAGE
+    204: PUSH 0
+    210: REF
+    212: CHECKUDO
+    214: PUSHLOCALPAGE
+    216: SWAP
+    218: PUSH 0
+    224: SWAP
+    226: ASSIGN
+    228: DUP_X2
+    230: CALLMETHOD 1
+    236: SH_LOCALDELETE <dummy : 右辺値参照化用>
+    242: POP
+    244: PUSHSTRUCTPAGE
+    246: PUSH 5
+    252: PUSHSTRUCTPAGE
+    254: PUSH 6
+    260: DG_NEW_FROM_METHOD
+    262: PUSHLOCALPAGE
+    264: PUSH 1
+    270: REF
+    272: CHECKUDO
+    274: PUSHLOCALPAGE
+    276: SWAP
+    278: PUSH 1
+    284: SWAP
+    286: ASSIGN
+    288: DUP_X2
+    290: CALLMETHOD 1
+    296: SH_LOCALDELETE <dummy : 右辺値参照化用>
+    302: POP
+    304: RETURN
+    |}]
+
+let%expect_test "compound assignment and increment of a property" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "C@F")
+    {|
+    class C {
+    public:
+      int I { get; set; }
+      string Str { get; set; }
+      void F();
+    };
+    void C::F() {
+      this.I += 2;
+      this.Str += "a";
+      ++this.I;
+    }
+  |};
+  [%expect
+    {|
+    116: FUNC C@F
+    122: PUSHSTRUCTPAGE
+    124: PUSH 0
+    130: DUP2
+    132: POP
+    134: PUSH 2
+    140: DUP_X2
+    142: POP
+    144: SWAP
+    146: POP
+    148: PUSH 1
+    154: CALLMETHOD 0
+    160: PUSH 2
+    166: ADD
+    168: DUP_X2
+    170: CALLMETHOD 1
+    176: POP
+    178: PUSHSTRUCTPAGE
+    180: PUSH 0
+    186: DUP2
+    188: POP
+    190: PUSH 4
+    196: DUP_X2
+    198: POP
+    200: SWAP
+    202: POP
+    204: PUSH 3
+    210: CALLMETHOD 0
+    216: S_PUSH "a"
+    222: S_ADD
+    224: DUP_X2
+    226: A_REF
+    228: CALLMETHOD 1
+    234: DELETE
+    236: PUSHSTRUCTPAGE
+    238: PUSH 0
+    244: DUP2
+    246: DUP2
+    248: POP
+    250: PUSH 2
+    256: DUP_X2
+    258: POP
+    260: SWAP
+    262: POP
+    264: PUSH 1
+    270: CALLMETHOD 0
+    276: PUSH 1
+    282: ADD
+    284: CALLMETHOD 1
+    290: POP
+    292: PUSH 1
+    298: CALLMETHOD 0
+    304: POP
+    306: RETURN
+    |}]
+
+let%expect_test "assignment through a get accessor" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "C@F")
+    {|
+    class S { public: int x; };
+    class C {
+    public:
+      S m;
+      ref S R { get { return this.m; } }
+      void F(S v) { this.R = v; }
+    };
+  |};
+  [%expect
+    {|
+    030: FUNC C@F
+    036: PUSHSTRUCTPAGE
+    038: PUSH 1
+    044: CALLMETHOD 0
+    050: PUSHLOCALPAGE
+    052: PUSH 1
+    058: REF
+    060: DELETE
+    062: PUSHLOCALPAGE
+    064: SWAP
+    066: PUSH 1
+    072: SWAP
+    074: ASSIGN
+    076: PUSHLOCALPAGE
+    078: PUSH 0
+    084: REF
+    086: A_REF
+    088: SR_ASSIGN
+    090: PUSHLOCALPAGE
+    092: PUSH 1
+    098: DUP2
+    100: REF
+    102: DELETE
+    104: PUSH -1
+    110: ASSIGN
+    112: POP
+    114: DELETE
+    116: RETURN
+    |}]
+
+let%expect_test "v12 hooks of a struct property" =
+  compile_test ~ain_version:(12, 0)
+    ~print:(print_function "C@P::set")
+    {|
+    class S { public: int x; };
+    class C {
+    public:
+      int n;
+      S P {
+        get; set;
+        preset { this.n = newValue.x; }
+        postset { this.n = oldValue.x; }
+      }
+    };
+  |};
+  [%expect
+    {|
+    030: FUNC C@P::set
+    036: PUSHSTRUCTPAGE
+    038: PUSH 3
+    044: PUSHLOCALPAGE
+    046: PUSH 0
+    052: CALLMETHOD 2
+    058: PUSHLOCALPAGE
+    060: PUSH 1
+    066: DUP2
+    068: NEW struct(0), -1
+    078: ASSIGN
+    080: POP
+    082: REF
+    084: PUSHSTRUCTPAGE
+    086: PUSH 1
+    092: REF
+    094: SR_ASSIGN
+    096: POP
+    098: PUSHSTRUCTPAGE
+    100: PUSH 1
+    106: REF
+    108: PUSHLOCALPAGE
+    110: PUSH 0
+    116: REF
+    118: SR_ASSIGN
+    120: POP
+    122: PUSHSTRUCTPAGE
+    124: PUSH 4
+    130: PUSHLOCALPAGE
+    132: PUSH 1
+    138: CALLMETHOD 2
+    144: RETURN
+    |}]
+
+let%expect_test "event accessors" =
+  compile_test ~ain_version:(12, 0)
+    ~print:(fun ain ->
+      print_function "C@F" ain;
+      print_function "C@E::add" ain)
+    {|
+    delegate void D(int a);
+    class C {
+    public:
+      int n;
+      event D E { post { this.n = 1; } }
+      void H(int a) {}
+      void F() { this.E += this.H; this.E -= this.H; }
+    };
+  |};
+  [%expect
+    {|
+    130: FUNC C@F
+    136: PUSHSTRUCTPAGE
+    138: PUSH 1
+    144: PUSHSTRUCTPAGE
+    146: PUSH 4
+    152: DG_NEW_FROM_METHOD
+    154: CALLMETHOD 1
+    160: PUSHSTRUCTPAGE
+    162: PUSH 2
+    168: PUSHSTRUCTPAGE
+    170: PUSH 4
+    176: DG_NEW_FROM_METHOD
+    178: CALLMETHOD 1
+    184: RETURN
+    000: FUNC C@E::add
+    006: PUSHSTRUCTPAGE
+    008: PUSH 1
+    014: REF
+    016: PUSHLOCALPAGE
+    018: PUSH 0
+    024: REF
+    026: A_REF
+    028: DG_PLUSA
+    030: DELETE
+    032: PUSHSTRUCTPAGE
+    034: PUSH 3
+    040: CALLMETHOD 0
+    046: RETURN
+    |}]

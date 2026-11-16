@@ -1,0 +1,24 @@
+void OnGauge(int n)
+{
+	g_Count += n;
+}
+
+void CGauge::Update(int n)
+{
+	this.Value = n;
+	this.Value += 2;
+	++this.Value;
+	this.Label = "gauge";
+	this.Label += "!";
+	this.Pair = this.Pair;
+	this.Pair.A = n;
+	this.Origin <- g_Point;
+	this.Origin <- NULL;
+	this.Doubled = this.Value;
+	this.Changed += &OnGauge;
+	this.Moved += &OnGauge;
+	this.Moved(this.Value);
+	this.Changed(this.Doubled);
+	this.Moved -= &OnGauge;
+}
+

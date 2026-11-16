@@ -92,15 +92,25 @@ let callee = function
       Some f
   | UnresolvedCall | SystemCall _ | BuiltinCall _ -> None
 
+let returns_reference (f : fundecl) =
+  match f.return.ty with Ref _ | IFace _ -> true | _ -> false
+
 (* The name of the function, if the call returns a reference or an interface
    value. *)
 let returned_reference_name call_type =
   match callee call_type with
-  | Some ({ return = { ty = Ref _ | IFace _; _ }; _ } as f) -> (
+  | Some f when returns_reference f -> (
       match call_type with
       | FunctionCall _ | MethodCall _ -> Some (mangled_name f)
       | _ -> Some f.name)
   | _ -> None
+
+(* An assignment to a property with a set, add, or remove accessor calls the
+   accessor. Any other assignment to a property is an assignment to the
+   object that the get accessor refers to. *)
+let has_setter (p : property) =
+  List.exists p.accessors ~f:(fun a ->
+      match a.kind with Set | Add | Remove -> true | _ -> false)
 
 (* The name of a type in the name of the temporary variable of an array
    literal. *)
@@ -279,18 +289,23 @@ class variable_alloc_visitor ctx =
       let v = self#add_temporary ("<dummy : " ^ description ^ ">") ty in
       e.node <- DummyRef (v, clone_expr e)
 
-    (* A call that returns a reference or an interface value. *)
+    (* A call or a property that returns a reference or an interface value. *)
     method private hold_returned_reference (e : expression) =
       match e.node with
       | Call (_, _, call_type) -> (
           match returned_reference_name call_type with
-          | Some name ->
-              let ty =
-                match e.ty with (Ref _ | IFace _) as t -> t | t -> Ref t
-              in
-              self#hold (name ^ "の戻り値") ty e
+          | Some name -> self#hold_returned name e
           | None -> ())
+      | Member (_, _, ClassProperty p) -> (
+          match find_accessor p Get with
+          | Some { func; _ } when returns_reference func ->
+              self#hold_returned (mangled_name func) e
+          | _ -> ())
       | _ -> ()
+
+    method private hold_returned name (e : expression) =
+      let ty = match e.ty with (Ref _ | IFace _) as t -> t | t -> Ref t in
+      self#hold (name ^ "の戻り値") ty e
 
     (* "new S" *)
     method private new_temporary (ts : type_specifier) =
@@ -400,6 +415,16 @@ class variable_alloc_visitor ctx =
           self#hold_arguments args (TypeRules.parameter_types f args);
           expr.node <-
             DummyRef (v, { expr with node = Call (obj, args, call_type) })
+      | Assign (op, { node = Member (obj, _, ClassProperty p); _ }, rhs)
+        when has_setter p ->
+          self#visit_property_object obj;
+          self#visit_expression rhs;
+          (* A compound assignment and the add and remove accessors take
+             values, which need no temporary variables. *)
+          if Poly.equal op EqAssign then self#hold_setter_argument p rhs
+      | Unary ((PreInc | PreDec), { node = Member (obj, _, ClassProperty _); _ })
+        ->
+          self#visit_property_object obj
       | _ -> (
           super#visit_expression expr;
           match expr.node with
@@ -411,8 +436,11 @@ class variable_alloc_visitor ctx =
               Option.iter (callee call_type) ~f:(fun f ->
                   self#hold_arguments args (TypeRules.parameter_types f args));
               self#hold_returned_reference expr
-          | Member (obj, _, (ClassVariable _ | ClassProperty _)) ->
+          | Member (obj, _, ClassVariable _) ->
               self#hold_object MemberObject obj
+          | Member (obj, _, ClassProperty _) ->
+              self#hold_object MemberObject obj;
+              self#hold_returned_reference expr
           | New ts ->
               let v = self#new_temporary ts in
               expr.node <- DummyRef (v, clone_expr expr)
@@ -428,6 +456,28 @@ class variable_alloc_visitor ctx =
               self#env#push_var v;
               expr.node <- DummyRef (v, clone_expr expr)
           | _ -> ())
+
+    (* The object of a property that an assignment calls an accessor of. *)
+    method private visit_property_object (obj : expression) =
+      self#visit_expression obj;
+      self#hold_object MemberObject obj
+
+    (* The value assigned to a property is the argument of its set accessor.
+       In AIN v12, the set accessor of a property declared without "ref"
+       takes a copy of an object. A function or a method assigned to a
+       delegate property makes a new delegate. *)
+    method private hold_setter_argument (p : property) (rhs : expression) =
+      match find_accessor p Set with
+      | Some { func = { params = [ param ]; _ }; _ } -> (
+          match (param.type_spec.ty, rhs.ty) with
+          | Ref t, _
+            when Ownership.is_object_type t && ctx.version >= 1200
+                 && not (TypeRules.is_ref_property p) ->
+              ()
+          | (Ref (Delegate _) as t), (TyMethod _ | TyFunction _) ->
+              self#hold (temporary_description ReferenceArgument) t rhs
+          | t, _ -> self#hold_arguments [ Some rhs ] [ t ])
+      | _ -> ()
 
     (* The elements of an array literal are passed as arguments of the
        element type. *)
@@ -483,6 +533,11 @@ class variable_alloc_visitor ctx =
     method! visit_statement stmt =
       match stmt.node with
       | ForEach fe when ctx.version >= 1100 -> self#visit_foreach stmt fe
+      | RefAssign ({ node = Member (obj, _, ClassProperty p); _ }, rhs)
+        when ctx.version >= 1100 ->
+          self#visit_property_object obj;
+          self#visit_expression rhs;
+          self#hold_setter_argument p rhs
       | _ -> self#visit_other_statement stmt
 
     method private visit_other_statement stmt =

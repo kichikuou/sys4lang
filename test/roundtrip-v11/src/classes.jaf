@@ -21,4 +21,27 @@ public:
 	float B;
 };
 
+class CGauge {
+public:
+	int Value { get; set; }
+	string Label { get; set; }
+	SPair Pair { get; set; }
+	ref CPoint Origin { get; set; }
+
+	int m_Half;
+
+	event DG_Notify Changed;
+	int Doubled {
+		get {
+			return this.m_Half * 2;
+		}
+		set {
+			this.m_Half = value / 2;
+		}
+	}
+	event DG_Notify Moved { add; remove; }
+
+	void Update(int n);
+};
+
 delegate void DG_Notify (int);

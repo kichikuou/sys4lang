@@ -1,0 +1,21 @@
+void CGauge::Update(int n)
+{
+	this.Value = n;
+	this.Value += 2;
+	++this.Value;
+	this.Label = "gauge";
+	this.Label += "!";
+	this.Pair = this.Last;
+	this.Last.A = this.Pair.A;
+	this.Origin <- g_Point;
+	this.Origin <- NULL;
+	this.Doubled = this.Max;
+	this.Level = n;
+	this.Changed += &OnNotify;
+	this.Moved += &OnNotify;
+	this.Reset += &OnNotify;
+	this.Moved(this.Value);
+	this.Changed(this.Level);
+	this.Moved -= &OnNotify;
+}
+

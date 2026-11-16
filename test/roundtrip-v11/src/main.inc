@@ -6,4 +6,5 @@ Source = {
 	"main.jaf",
 	"statements.jaf",
 	"array.jaf",
+	"property.jaf",
 }

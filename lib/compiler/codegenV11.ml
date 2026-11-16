@@ -113,6 +113,42 @@ let lambdas_of_statement (stmt : statement) =
   in
   find_lambdas (fun v -> List.iter exprs ~f:v#visit_expression)
 
+(* The accessor or the hook [kind] of the property or event [p]. *)
+let accessor (p : property) kind node =
+  match find_accessor p kind with
+  | Some a -> a.func
+  | None ->
+      compiler_bug
+        (Printf.sprintf "no %s accessor of %s"
+           (accessor_kind_to_string kind)
+           p.name)
+        (Some node)
+
+(* The type of the value that the set accessor of [p] takes. *)
+let setter_type (p : property) node =
+  match (accessor p Set node).params with
+  | [ v ] -> v.type_spec.ty
+  | _ -> compiler_bug "set accessor without one parameter" (Some node)
+
+(* True if an assignment to [p] by the set accessor leaves an owned object:
+   a copy of a string, or in AIN v12, the copy of an object that the set
+   accessor of a property declared without "ref" takes. *)
+let setter_leaves_owned ~is_v12 (p : property) node =
+  match setter_type p node with
+  | String -> true
+  | Ref t -> is_v12 && Ownership.is_object_type t
+  | _ -> false
+
+(* The instruction that assigns the contents of an object to an object. The
+   instruction leaves the right-hand side. *)
+let object_assign_instruction (t : jaf_type) =
+  match t with
+  | String -> Some S_ASSIGN
+  | Struct _ -> Some SR_ASSIGN
+  | Array _ -> Some X_SET
+  | Delegate _ -> Some DG_ASSIGN
+  | _ -> None
+
 (* A lambda in a method takes the object of the method. *)
 let belongs_to_class (f : fundecl) =
   Option.is_some f.class_name && not f.is_static
@@ -125,6 +161,9 @@ class jaf_compiler ctx debug_info =
     (* The temporary variables that hold objects in the current full
        expression, newest first. *)
     val mutable temporaries : variable list = []
+
+    (* True while an auto-implemented accessor is compiled. *)
+    val mutable in_auto_accessor = false
 
     (* --- variables --- *)
 
@@ -382,7 +421,12 @@ class jaf_compiler ctx debug_info =
           if belongs_to_class f then self#write_instruction0 PUSHSTRUCTPAGE
           else self#write_instruction1 PUSH (-1);
           self#write_instruction1 PUSH (fun_index f)
-      | Member (_, _, ClassProperty _) -> not_yet_supported "property" node
+      | Member ({ ty = IFace _; _ }, _, ClassProperty _) ->
+          not_yet_supported "interface" node
+      | Member (obj, _, ClassProperty p) ->
+          self#compile_lvalue obj;
+          self#write_instruction1 PUSH (fun_index (accessor p Get node));
+          self#write_instruction1 CALLMETHOD 0
       | NullCond _ | ChainRoot | NullCoalesce _ ->
           not_yet_supported "?. and ??" node
       | ArrayLiteral _ ->
@@ -416,6 +460,15 @@ class jaf_compiler ctx debug_info =
 
     (** Discards the value of [e]. An owned object is released. *)
     method compile_discard (e : expression) =
+      match e.node with
+      | Assign (EqAssign, { node = Member (_, _, ClassProperty p); _ }, _) ->
+          (* The value that the set accessor takes. *)
+          self#write_instruction0
+            (if setter_leaves_owned ~is_v12 p (ASTExpression e) then DELETE
+             else POP)
+      | _ -> self#compile_discard_value e
+
+    method private compile_discard_value (e : expression) =
       let is_owned_object =
         match e.node with
         | Assign
@@ -489,8 +542,10 @@ class jaf_compiler ctx debug_info =
           self#write_instruction0 DUP_X2;
           self#write_instruction0 POP;
           self#write_instruction0 R_ASSIGN
-      | _ ->
-          self#compile_value e;
+      | t, _ ->
+          (match t with
+          | Ref (Delegate _) -> self#compile_delegate_value e
+          | _ -> self#compile_value e);
           self#local_release i;
           self#write_instruction0 PUSHLOCALPAGE;
           self#write_instruction0 SWAP;
@@ -522,6 +577,12 @@ class jaf_compiler ctx debug_info =
     (* --- operators --- *)
 
     method private compile_unary (e : expression) op (a : expression) =
+      match (op, a.node) with
+      | (PreInc | PreDec), Member (obj, _, ClassProperty p) ->
+          self#compile_property_incdec e op obj p
+      | _ -> self#compile_operator e op a
+
+    method private compile_operator (e : expression) op (a : expression) =
       match op with
       | UPlus -> self#compile_value a
       | UMinus ->
@@ -537,23 +598,17 @@ class jaf_compiler ctx debug_info =
           if (not is_v12) && Poly.equal a.ty Bool then
             self#write_instruction0 ITOB
       | PreInc | PreDec ->
-          self#compile_incdec_lvalue e a;
+          self#compile_lvalue a;
           self#write_instruction0 DUP2;
           self#write_instruction0 (self#incdec_instruction e op a);
           self#write_instruction0 REF
       | PostInc | PostDec ->
-          self#compile_incdec_lvalue e a;
+          self#compile_lvalue a;
           self#write_instruction0 DUP2;
           self#write_instruction0 REF;
           self#write_instruction0 DUP_X2;
           self#write_instruction0 POP;
           self#write_instruction0 (self#incdec_instruction e op a)
-
-    method private compile_incdec_lvalue (e : expression) (a : expression) =
-      match a.node with
-      | Member (_, _, ClassProperty _) ->
-          not_yet_supported "property" (ASTExpression e)
-      | _ -> self#compile_lvalue a
 
     method private incdec_instruction (e : expression) op (a : expression) =
       match Opcodes.incdec op (fst (referent a.ty)) with
@@ -662,12 +717,18 @@ class jaf_compiler ctx debug_info =
 
     method private compile_assign (e : expression) op (lhs : expression)
         (rhs : expression) =
+      match lhs.node with
+      | Member (obj, _, ClassProperty p) ->
+          self#compile_property_assign e op obj p rhs
+      | _ -> self#compile_variable_assign e op lhs rhs
+
+    method private compile_variable_assign (e : expression) op
+        (lhs : expression) (rhs : expression) =
       let node = ASTExpression e in
       (* The assignment to a reference to an object assigns to the
          object. *)
       let t =
         match lhs.node with
-        | Member (_, _, ClassProperty _) -> not_yet_supported "property" node
         | Subscript _ | Ident _ | Member _ -> (
             match fst (referent (self#slot_type lhs)) with
             | Ref t when Ownership.is_object_type t -> t
@@ -680,10 +741,11 @@ class jaf_compiler ctx debug_info =
         self#write_instruction0 instruction
       in
       match (t, op) with
-      | String, EqAssign -> assign S_ASSIGN ~rhs:self#compile_owned
+      | (String | Struct _ | Array _), EqAssign ->
+          assign
+            (Option.value_exn (object_assign_instruction t))
+            ~rhs:self#compile_owned
       | String, PlusAssign -> assign S_PLUSA2 ~rhs:self#compile_owned
-      | Struct _, EqAssign -> assign SR_ASSIGN ~rhs:self#compile_owned
-      | Array _, EqAssign -> assign X_SET ~rhs:self#compile_owned
       | Delegate _, (EqAssign | PlusAssign | MinusAssign) ->
           assign
             (match op with
@@ -697,6 +759,122 @@ class jaf_compiler ctx debug_info =
           match Opcodes.assign op t with
           | Some instruction -> assign instruction ~rhs:self#compile_value
           | None -> compiler_bug "invalid assignment" (Some node))
+
+    (* --- properties --- *)
+
+    (* Calls the accessor [f] of the object [obj]. [args] compiles the
+       arguments. *)
+    method private compile_accessor_call (obj : expression) (f : fundecl) ~args
+        =
+      self#compile_lvalue obj;
+      self#write_instruction1 PUSH (fun_index f);
+      args ();
+      self#write_instruction1 CALLMETHOD (param_slots f)
+
+    (* An assignment to a property calls an accessor. The set accessor leaves
+       nothing, so a copy of the value is left below the call as the value of
+       the assignment. A compound assignment passes the result of the
+       operator to the set accessor. *)
+    method private compile_property_assign (e : expression) op
+        (obj : expression) (p : property) (rhs : expression) =
+      let node = ASTExpression e in
+      (match obj.ty with
+      | IFace _ -> not_yet_supported "interface" node
+      | _ -> ());
+      match op with
+      | (PlusAssign | MinusAssign) when p.is_event ->
+          let f =
+            accessor p (match op with PlusAssign -> Add | _ -> Remove) node
+          in
+          self#compile_accessor_call obj f ~args:(fun () ->
+              self#compile_arguments [ Some rhs ] f)
+      | EqAssign ->
+          let f = accessor p Set node in
+          let t = setter_type p node in
+          self#compile_accessor_call obj f ~args:(fun () ->
+              match t with
+              | IFace _ -> not_yet_supported "interface" node
+              | Ref t when is_v12 ->
+                  (* The set accessor takes a copy of the object. *)
+                  (match t with
+                  | Delegate _ -> self#compile_delegate_value rhs
+                  | _ -> self#compile_owned rhs);
+                  self#write_instruction0 DUP_X2
+              | Ref _ ->
+                  self#compile_lvalue rhs;
+                  self#write_instruction0 DUP_X2
+              | t ->
+                  self#compile_argument (Some rhs) t;
+                  self#write_instruction0 DUP_X2;
+                  if Ownership.is_object_type t then
+                    self#write_instruction0 A_REF)
+      | op ->
+          let binop =
+            match Opcodes.binary_op_of_assign op with
+            | Some binop -> binop
+            | None -> compiler_bug "invalid compound assignment" (Some node)
+          in
+          self#compile_property_get_for_set obj p ~twice:false node;
+          (match e.ty with
+          | String -> self#compile_owned rhs
+          | _ -> self#compile_value rhs);
+          self#write_instruction0 (self#property_operator e.ty binop node);
+          self#write_instruction0 DUP_X2;
+          if Ownership.is_object_type e.ty then self#write_instruction0 A_REF;
+          self#write_instruction1 CALLMETHOD 1
+
+    (* obj.P <- rhs. The set accessor takes a reference. *)
+    method private compile_property_ref_assign node (obj : expression)
+        (p : property) (rhs : expression) =
+      let f = accessor p Set node in
+      match (obj.ty, setter_type p node) with
+      | IFace _, _ | _, IFace _ -> not_yet_supported "interface" node
+      | _, t ->
+          self#compile_accessor_call obj f ~args:(fun () ->
+              self#compile_argument (Some rhs) t)
+
+    (* ++obj.P and --obj.P. The value is the value of the get accessor after
+       the set accessor. *)
+    method private compile_property_incdec (e : expression) op
+        (obj : expression) (p : property) =
+      let node = ASTExpression e in
+      (match obj.ty with
+      | IFace _ -> not_yet_supported "interface" node
+      | _ -> ());
+      self#compile_property_get_for_set obj p ~twice:true node;
+      self#write_instruction1 PUSH 1;
+      self#write_instruction0
+        (self#property_operator e.ty
+           (match op with PreInc -> Plus | _ -> Minus)
+           node);
+      self#write_instruction1 CALLMETHOD 1;
+      self#write_instruction0 POP;
+      self#write_instruction1 PUSH (fun_index (accessor p Get node));
+      self#write_instruction1 CALLMETHOD 0
+
+    (* Leaves the object and the set accessor of [p], and the value of the get
+       accessor. The object is evaluated once. If [twice] is true, the object
+       is also left below them, with a 0 above it. *)
+    method private compile_property_get_for_set (obj : expression) p ~twice node
+        =
+      self#compile_lvalue obj;
+      self#write_instruction1 PUSH 0;
+      self#write_instruction0 DUP2;
+      if twice then self#write_instruction0 DUP2;
+      self#write_instruction0 POP;
+      self#write_instruction1 PUSH (fun_index (accessor p Set node));
+      self#write_instruction0 DUP_X2;
+      self#write_instruction0 POP;
+      self#write_instruction0 SWAP;
+      self#write_instruction0 POP;
+      self#write_instruction1 PUSH (fun_index (accessor p Get node));
+      self#write_instruction1 CALLMETHOD 0
+
+    method private property_operator (t : jaf_type) op node =
+      let t = match t with EnumType _ -> Jaf.Int | t -> t in
+      match Opcodes.binary t op with
+      | Some instruction -> instruction
+      | None -> compiler_bug "invalid operator of a property" (Some node)
 
     (* A delegate value is always a new reference. *)
     method private compile_delegate_value (e : expression) =
@@ -913,9 +1091,23 @@ class jaf_compiler ctx debug_info =
 
     (* An expression statement, and the increment of a for statement. *)
     method private compile_expression_statement (e : expression) =
-      self#compile_value e;
-      self#release_temporaries;
-      self#compile_discard e
+      match e.node with
+      | Assign
+          ( EqAssign,
+            ({ node = Member (_, _, ClassVariable _); ty; _ } as lhs),
+            rhs )
+        when in_auto_accessor && Ownership.is_object_type ty ->
+          (* The assignment to the backing field. The instruction copies the
+             contents of the value, so the value needs no copy. *)
+          self#compile_lvalue lhs;
+          self#compile_value rhs;
+          self#write_instruction0
+            (Option.value_exn (object_assign_instruction ty));
+          self#write_instruction0 POP
+      | _ ->
+          self#compile_value e;
+          self#release_temporaries;
+          self#compile_discard e
 
     method compile_statement (stmt : statement) =
       if is_v12 then self#compile_lambdas (lambdas_of_statement stmt);
@@ -1004,7 +1196,10 @@ class jaf_compiler ctx debug_info =
             (Ain.Type.int_of_data_type (Ain.version ctx.ain)
                (jaf_to_ain_type a.ty));
           self#release_temporaries
-      | RefAssign _ -> not_yet_supported "property or ?." (ASTStatement stmt)
+      | RefAssign ({ node = Member (obj, _, ClassProperty p); _ }, rhs) ->
+          self#compile_property_ref_assign (ASTStatement stmt) obj p rhs;
+          self#release_temporaries
+      | RefAssign _ -> not_yet_supported "?." (ASTStatement stmt)
       | ForEach
           {
             reverse;
@@ -1190,6 +1385,20 @@ class jaf_compiler ctx debug_info =
         | Struct (_, s) -> (
             match v.initval with
             | None -> self#local_create i s
+            | Some rhs when is_v12 && in_auto_accessor ->
+                (* The variable that keeps the old value of the backing field.
+                   It holds no object yet, so no object is released. The new
+                   object takes the contents of the value. *)
+                self#local_ref i;
+                self#write_instruction0 DUP2;
+                self#write_instruction2 NEW s (-1);
+                self#write_instruction0 ASSIGN;
+                self#write_instruction0 POP;
+                self#write_instruction0 REF;
+                self#compile_lvalue rhs;
+                self#write_instruction0 SR_ASSIGN;
+                self#write_instruction0 POP;
+                self#release_temporaries
             | Some rhs when is_v12 ->
                 (* A new object takes a copy of the value. *)
                 self#local_ref i;
@@ -1306,6 +1515,12 @@ class jaf_compiler ctx debug_info =
           scopes <- enclosing_scopes;
           self#write_address_at jump_addr current_address)
 
+    method private compile_accessor (a : accessor) =
+      if Option.is_some a.func.body then (
+        in_auto_accessor <- a.is_auto;
+        self#compile_function a.func;
+        in_auto_accessor <- false)
+
     (** Compiles the declarations of a source file. *)
     method compile ?(eof = true) jaf_name (decls : declaration list) =
       let compile_decl = function
@@ -1315,8 +1530,7 @@ class jaf_compiler ctx debug_info =
               | AccessSpecifier _ | MemberDecl _ -> ()
               | Constructor f | Destructor f | Method f ->
                   if Option.is_some f.body then self#compile_function f
-              | Property _ as d ->
-                  not_yet_supported "property" (ASTStructDecl d))
+              | Property p -> List.iter p.accessors ~f:self#compile_accessor)
         | Global _ | GlobalGroup _ | FuncTypeDef _ | DelegateDef _
         | InterfaceDef _ ->
             ()
