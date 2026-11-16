@@ -193,8 +193,15 @@ let collect_scope text pos toplevel =
 let item ~label ~kind ?detail () =
   Lsp.Types.CompletionItem.create ~label ~kind ?detail ()
 
+(* A function that the compiler generates for an enum has '@' or "::" in its
+   name, and an instance of a template has '<'. *)
 let is_non_global_function (f : Jaf.fundecl) =
-  Option.is_some f.class_name || f.is_lambda
+  Option.is_some f.class_name
+  || f.is_lambda
+  || String.exists f.name ~f:(fun c -> Char.equal c '@' || Char.equal c '<')
+  || String.is_substring f.name ~substring:"::"
+
+let is_template_instance name = String.mem name '<'
 
 let variable_kind (v : Jaf.variable) =
   if v.is_const then Lsp.Types.CompletionItemKind.Constant else Variable
@@ -223,12 +230,30 @@ let global_identifier_candidates (ctx : Jaf.context) =
   List.iter (Jaf.all_functions ctx) ~f:(fun f ->
       if not (is_non_global_function f) then
         add (function_item ~kind:Function f));
-  Hashtbl.iter_keys ctx.structs ~f:(fun name ->
+  Hashtbl.iteri ctx.templates.function_templates ~f:(fun ~key ~data ->
+      if
+        List.exists data ~f:(fun e ->
+            Option.is_none (Jaf.entry_fundecl e).class_name)
+      then add (item ~label:key ~kind:Function ()));
+  Hashtbl.iter ctx.structs ~f:(fun s ->
+      if not (is_template_instance s.name) then
+        add
+          (item ~label:s.name
+             ~kind:(if s.is_interface then Interface else Class)
+             ()));
+  Hashtbl.iter_keys ctx.templates.classes ~f:(fun name ->
       add (item ~label:name ~kind:Class ()));
   Hashtbl.iter_keys ctx.functypes ~f:(fun name ->
       add (item ~label:name ~kind:Interface ()));
   Hashtbl.iter_keys ctx.delegates ~f:(fun name ->
+      if not (is_template_instance name) then
+        add (item ~label:name ~kind:Interface ()));
+  Hashtbl.iter_keys ctx.templates.delegates ~f:(fun name ->
       add (item ~label:name ~kind:Interface ()));
+  Hashtbl.iter ctx.enums ~f:(fun e ->
+      add (item ~label:e.name ~kind:Enum ());
+      List.iter e.values ~f:(fun (value, _) ->
+          add (item ~label:(e.name ^ "::" ^ value) ~kind:EnumMember ())));
   Hashtbl.iter_keys ctx.libraries ~f:(fun name ->
       add (item ~label:name ~kind:Module ()));
   !items
@@ -243,41 +268,69 @@ let local_candidates (locals : Jaf.variable list) =
         Hash_set.add seen v.name;
         Some (variable_item v)))
 
-let is_destructor (f : Jaf.fundecl) = String.is_prefix f.name ~prefix:"~"
+let property_item (p : Jaf.property) =
+  item ~label:p.name
+    ~kind:(if p.is_event then Event else Property)
+    ~detail:(Jaf.jaf_type_to_string p.type_spec.ty)
+    ()
 
+(* The members of the class or the interface [class_name]: its variables,
+   methods, properties, events, and method templates. *)
 let class_member_candidates (ctx : Jaf.context) ?(include_private = false)
     class_name =
   match Hashtbl.find ctx.structs class_name with
   | None -> []
   | Some s ->
-      let visible_var (v : Jaf.variable) =
-        include_private || not v.is_private
-      in
-      let visible_fn (f : Jaf.fundecl) = include_private || not f.is_private in
-      let field_items =
-        Hashtbl.data s.members
-        |> List.filter_map ~f:(function
-          | Jaf.MemberVariable v when visible_var v -> Some v
-          | _ -> None)
-        |> List.map ~f:(fun (v : Jaf.variable) ->
-            item ~label:v.name ~kind:Field
-              ~detail:(Jaf.jaf_type_to_string v.type_spec.ty)
-              ())
-      in
-      let method_items =
-        Jaf.all_functions ctx
-        |> List.filter ~f:(fun (f : Jaf.fundecl) ->
-            (match f.class_name with
-              | Some cn -> String.equal cn class_name
-              | None -> false)
-            && (not (Jaf.is_constructor f))
-            && (not (is_destructor f))
-            && visible_fn f)
-        |> List.map ~f:(function_item ~kind:Method)
-      in
-      field_items @ method_items
+      Hashtbl.to_alist s.members
+      |> List.concat_map ~f:(fun (name, member) ->
+          match (member : Jaf.member) with
+          | MemberVariable v
+            when (include_private || not v.is_private)
+                 && not (String.is_prefix v.name ~prefix:"<") ->
+              [
+                item ~label:v.name ~kind:Field
+                  ~detail:(Jaf.jaf_type_to_string v.type_spec.ty)
+                  ();
+              ]
+          | MemberVariable _ -> []
+          | MemberMethod | MemberStaticMethod ->
+              let mangled =
+                match member with
+                | MemberStaticMethod ->
+                    Jaf.static_method_mangled_name class_name name
+                | _ -> Jaf.method_mangled_name class_name name
+              in
+              Jaf.find_functions ctx mangled
+              |> List.filter ~f:(fun (f : Jaf.fundecl) ->
+                  include_private || not f.is_private)
+              |> List.map ~f:(function_item ~kind:Method)
+          | MemberProperty p when include_private || not p.is_private ->
+              [ property_item p ]
+          | MemberProperty _ -> []
+          | MemberMethodTemplate key -> (
+              match Hashtbl.find_multi ctx.templates.function_templates key with
+              | e :: _
+                when include_private || not (Jaf.entry_fundecl e).is_private ->
+                  [ item ~label:name ~kind:Method () ]
+              | _ -> []))
 
 (* --- Member completion: receiver text extraction -------------------- *)
+
+(* The offset of the '<' of the type arguments that end at [end_idx]. Returns
+   [end_idx] if there are no type arguments. *)
+let skip_type_arguments text line_start end_idx =
+  let rec walk i depth =
+    if i < line_start then end_idx
+    else
+      match Bytes.get text i with
+      | '>' -> walk (i - 1) (depth + 1)
+      | '<' when depth = 1 -> i
+      | '<' -> walk (i - 1) (depth - 1)
+      | _ -> walk (i - 1) depth
+  in
+  if end_idx > line_start && Char.equal (Bytes.get text (end_idx - 1)) '>' then
+    walk (end_idx - 1) 0
+  else end_idx
 
 (* Walk backward from [end_idx] to find the start byte of an expression.
    Handles identifier chains, '.' chains, balanced (), [], and string
@@ -306,12 +359,14 @@ let extract_receiver text line_start end_idx =
         match c with
         | ']' | ')' -> walk (i - 1) 1 false
         | '.' -> walk (i - 1) 0 false
+        | ':' when i > line_start && Char.equal (Bytes.get text (i - 1)) ':' ->
+            walk (i - 2) 0 false
         | '"' -> walk (i - 1) 0 true
         | c when is_ascii_ident_cont c || is_utf8_cont c || is_utf8_leader c ->
             walk (i - 1) 0 false
         | _ -> i + 1
   in
-  let start = walk (end_idx - 1) 0 false in
+  let start = walk (skip_type_arguments text line_start end_idx - 1) 0 false in
   if start >= end_idx then None else Some (start, end_idx)
 
 (* --- Member completion: receiver type analysis ---------------------- *)
@@ -396,7 +451,7 @@ let member_candidates ctx ~viewer_class (expr : Jaf.expression) =
   | Ident (lib_name, HLLName _) -> hll_function_candidates ctx lib_name
   | _ -> (
       match strip_ref expr.ty with
-      | Struct (name, _) ->
+      | Struct (name, _) | IFace (name, _) ->
           let include_private =
             match viewer_class with
             | Some c -> String.equal c name
@@ -405,6 +460,14 @@ let member_candidates ctx ~viewer_class (expr : Jaf.expression) =
           class_member_candidates ctx ~include_private name
       | (Int | Float | String | Array _ | Delegate _) as ty ->
           builtin_candidates ctx ty
+      | EnumType (name, _) -> (
+          match Jaf.find_function ctx (name ^ "@String") with
+          | Some f ->
+              [
+                function_item ~kind:Method
+                  { f with name = "String"; params = [] };
+              ]
+          | None -> [])
       | _ -> [])
 
 (* --- Entry point ----------------------------------------------------- *)
@@ -594,9 +657,32 @@ let format_signature (f : Jaf.fundecl) =
 let fundecl_of_callee (ctx : Jaf.context) (e : Jaf.expression) =
   match e.node with
   | Ident (_, FunctionName name) -> Jaf.find_function ctx name
-  | Member (_, _, ClassMethod f) -> Jaf.find_function ctx (Jaf.mangled_name f)
+  | Member (_, _, ClassMethod f) -> Some f
+  | Member (_, name, EnumFunction f) ->
+      (* The first parameter is the value of the enum. *)
+      Some { f with name; params = List.drop f.params 1 }
   | Member (_, _, SystemFunction sys) -> Some (Builtin.fundecl_of_syscall sys)
   | Member (_, _, HLLFunction (lib, fn)) -> Jaf.find_hll_function lib fn
+  | Member (_, fn, BuiltinHLL lib) ->
+      (* The first parameter is the receiver. *)
+      Option.map (Jaf.find_hll_function lib fn) ~f:(fun f ->
+          { f with params = List.drop f.params 1 })
+  | Generic
+      ( {
+          node = Ident (_, TemplateName key) | Member (_, _, MethodTemplate key);
+          _;
+        },
+        args ) -> (
+      (* The arguments of the call select one of these templates. *)
+      match Declarations.function_templates ctx key (List.length args) with
+      | entry :: _ -> (
+          try
+            Some
+              (Declarations.function_instance_signature ctx entry
+                 (List.map args ~f:(fun (ts : Jaf.type_specifier) -> ts.ty))
+                 e.loc)
+          with _ -> None)
+      | [] -> None)
   | Member (recv, _, BuiltinMethod b) -> (
       try Some (Builtin.fundecl_of_builtin ctx b (strip_ref recv.ty) None)
       with _ -> None)

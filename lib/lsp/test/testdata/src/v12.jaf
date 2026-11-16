@@ -1,0 +1,34 @@
+enum Color { Red = 1, Green = 5 };
+interface IShape { int Area(); };
+class Box<T> { public: T value; };
+class Rect implements IShape {
+public:
+    int w;
+    int Area() { return w; }
+    int Width { get { return w; } }
+    /*          ^v */
+    float Rate { get; set; } = 1.0;
+    /*           ^v   ^v */
+};
+T Id<T>(T x) { return x; }
+int Twice(int x) { return x * 2; }
+float Twice(float x) { return x * 2.0; }
+void test() {
+    Color c = Color::Green;
+    /*              ^v */
+    Rect r;
+    IShape s = r;
+    /*^v */
+    int a = s.Area();
+    /*        ^v */
+    int w = r.Width;
+    /*        ^v */
+    Box<int> b;
+    /*^v */
+    b.value = Id<int>(1);
+    /*^v      ^v */
+    string name = c.String();
+    /*              ^v */
+    float f = Twice(1.5);
+    /*        ^v */
+}

@@ -62,3 +62,7 @@ val create :
 val get_nodes_for_pos : t -> Lsp.Types.Position.t -> Common.Jaf.ast_node list
 val to_lsp_range : bytes -> Common.Jaf.location -> Lsp.Types.Range.t
 val to_lsp_position : bytes -> Lexing.position -> Lsp.Types.Position.t
+
+(* True if the location in the text contains the position. *)
+val range_contains :
+  bytes -> Common.Jaf.location -> Lsp.Types.Position.t -> bool

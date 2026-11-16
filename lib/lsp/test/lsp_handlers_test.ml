@@ -215,3 +215,67 @@ let%expect_test "get_type_definition" =
   in
   test ~load_classes_after_def:false;
   test ~load_classes_after_def:true
+
+let%expect_test "hover and definition of AIN v12 syntax" =
+  let proj = initialize_project ~pje:"v12.pje" () in
+  let path = testdir_path [ "src"; "v12.jaf" ] in
+  let jaf_text = load_jaf proj path in
+  let lines = String.split_lines jaf_text in
+  List.iteri lines ~f:(fun i line ->
+      List.iter (String.substr_index_all line ~may_overlap:false ~pattern:"^v")
+        ~f:(fun col ->
+          let pos = Lsp.Types.Position.create ~line:(i - 1) ~character:col in
+          let hover =
+            match Project.get_hover proj ~path pos with
+            | Some { contents = `MarkupContent { value; _ }; _ } -> value
+            | _ -> "(no hover)"
+          in
+          let definition =
+            match Project.get_definition proj ~path pos with
+            | Some (`Location [ loc ]) ->
+                Printf.sprintf "line %d" loc.range.start.line
+            | _ -> "(no definition)"
+          in
+          Stdio.printf "%d:%d: %s / %s\n" pos.line pos.character hover
+            definition));
+  [%expect
+    {|
+    7:16: int Width { get { return (int)this.w; } } / line 7
+    9:17: float Rate { get; set; } / line 9
+    9:22: float Rate { get; set; } / line 9
+    16:20: Color::Green = 5 / line 0
+    19:6: interface IShape / line 1
+    21:14: int Area(); / line 1
+    23:14: int / line 7
+    25:6: class Box<int> / line 2
+    27:6: int / line 2
+    27:14: int Id<int>(int x); / line 12
+    29:20: string String(); / line 0
+    31:14: float Twice(float x); / line 14
+    |}]
+
+let%expect_test "references of AIN v12 symbols" =
+  let proj = initialize_project ~pje:"v12.pje" () in
+  let path = testdir_path [ "src"; "v12.jaf" ] in
+  load_jaf proj path |> ignore;
+  List.iter
+    [ (16, 20); (23, 14); (19, 4); (21, 14) ]
+    ~f:(fun (line, character) ->
+      let pos = Lsp.Types.Position.create ~line ~character in
+      Stdio.printf "%d:%d:" line character;
+      (match
+         Project.get_references proj ~path pos ~include_declaration:true
+       with
+      | None -> Stdio.printf " (none)"
+      | Some locs ->
+          List.iter locs ~f:(fun (loc : Lsp.Types.Location.t) ->
+              Stdio.printf " %d:%d-%d" loc.range.start.line
+                loc.range.start.character loc.range.end_.character));
+      Stdio.print_endline "");
+  [%expect
+    {|
+    16:20: 16:14-26
+    23:14: 7:4-35 23:12-19
+    19:4: 1:0-33 3:22-28 19:4-10
+    21:14: 1:19-30 21:12-18
+    |}]

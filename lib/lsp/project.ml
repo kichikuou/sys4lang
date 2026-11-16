@@ -138,8 +138,79 @@ let initial_scan proj =
   List.iter docs ~f:Document.define
 
 let rec jaf_base_type = function
-  | Jaf.Ref t | Jaf.Array t | Jaf.VarRef t -> jaf_base_type t
+  | Jaf.Ref t | Jaf.Array t | Jaf.VarRef t | Jaf.Option t -> jaf_base_type t
   | t -> t
+
+(* The declaration of the type [ty] for hover: its kind and its name. *)
+let type_description proj ty =
+  match jaf_base_type ty with
+  | Struct (name, _) when Hashtbl.mem proj.ctx.structs name ->
+      Some ("class " ^ name)
+  | IFace (name, _) when Hashtbl.mem proj.ctx.structs name ->
+      Some ("interface " ^ name)
+  | EnumType (name, _) when Hashtbl.mem proj.ctx.enums name ->
+      Some ("enum " ^ name)
+  | FuncType (Some (name, _)) when Hashtbl.mem proj.ctx.functypes name ->
+      Some ("functype " ^ name)
+  | Delegate (Some (name, _)) when Hashtbl.mem proj.ctx.delegates name ->
+      Some ("delegate " ^ name)
+  | _ -> None
+
+(* The location of the declaration of the type [ty]. *)
+let type_location proj ty =
+  match jaf_base_type ty with
+  | Struct (name, _) | IFace (name, _) ->
+      Option.map (Hashtbl.find proj.ctx.structs name) ~f:(fun s -> s.loc)
+  | EnumType (name, _) ->
+      Option.map (Hashtbl.find proj.ctx.enums name) ~f:(fun e -> e.loc)
+  | FuncType (Some (name, _)) ->
+      Option.map (Hashtbl.find proj.ctx.functypes name) ~f:(fun f -> f.loc)
+  | Delegate (Some (name, _)) ->
+      Option.map (Hashtbl.find proj.ctx.delegates name) ~f:(fun f -> f.loc)
+  | _ -> None
+
+(* The name of the class or the interface of a member access on a value of
+   type [ty]. *)
+let class_of_type ty =
+  match jaf_base_type ty with
+  | Struct (name, _) | IFace (name, _) -> Some name
+  | _ -> None
+
+(* The function that the expression at the head of [nodes] calls, if the
+   expression is the callee of a call. The call selects the overload. *)
+let called_function = function
+  | Jaf.ASTExpression e
+    :: Jaf.ASTExpression
+         {
+           node =
+             Call
+               ( callee,
+                 _,
+                 ( FunctionCall f
+                 | MethodCall f
+                 | ConstructorCall f
+                 | HLLCall (_, f) ) );
+           _;
+         }
+    :: _
+    when phys_equal callee e ->
+      Some f
+  | _ -> None
+
+(* The function that [name] names: the overload that a call selects, or the
+   first overload. *)
+let named_function proj nodes name =
+  match called_function nodes with
+  | Some f -> Some f
+  | None -> Jaf.find_function proj.ctx name
+
+let function_hover (f : Jaf.fundecl) =
+  Jaf.decl_to_string (Function { f with body = None })
+
+let enum_value_hover (e : Jaf.jaf_enum) value =
+  match List.Assoc.find e.values value ~equal:String.equal with
+  | Some n -> Printf.sprintf "%s::%s = %d" e.name value n
+  | None -> e.name ^ "::" ^ value
 
 let get_hover proj ~path pos =
   match find_document proj path with
@@ -154,21 +225,26 @@ let get_hover proj ~path pos =
              ~range:(to_lsp_range doc.lexbuf.lex_buffer location)
              ())
       in
-      let hover_function loc name =
-        Option.bind (Jaf.find_function proj.ctx name) ~f:(fun decl ->
-            make_hover loc
-              (Jaf.decl_to_string (Function { decl with body = None })))
-      in
-      match get_nodes_for_pos doc pos with
+      let nodes = get_nodes_for_pos doc pos in
+      match nodes with
+      | Jaf.ASTExpression { node = Ident (_, EnumValue (e, value)); loc; _ }
+        :: _ ->
+          make_hover loc (enum_value_hover e value)
       | Jaf.ASTExpression { node = Member (_, _, SystemFunction sys); loc; _ }
         :: _ ->
           let f = Builtin.fundecl_of_syscall sys in
           make_hover loc (Jaf.decl_to_string (Function f))
       | Jaf.ASTExpression
           { node = Member (_, _, HLLFunction (lib, fun_name)); loc; _ }
+        :: _
+      | Jaf.ASTExpression
+          { node = Member (_, fun_name, BuiltinHLL lib); loc; _ }
         :: _ ->
-          Option.bind (Jaf.find_hll_function lib fun_name) ~f:(fun decl ->
-              make_hover loc (Jaf.decl_to_string (Function decl)))
+          let f =
+            Option.first_some (called_function nodes)
+              (Jaf.find_hll_function lib fun_name)
+          in
+          Option.bind f ~f:(fun f -> make_hover loc (function_hover f))
       | (Jaf.ASTExpression
            { node = Member (obj, _, BuiltinMethod builtin); loc; _ } as ast_node)
         :: _ ->
@@ -178,38 +254,40 @@ let get_hover proj ~path pos =
           make_hover loc (Jaf.decl_to_string (Function f))
       | Jaf.ASTExpression { node = Member (_, _, ClassMethod f); loc; _ } :: _
         ->
-          hover_function loc (Jaf.mangled_name f)
+          make_hover loc (function_hover f)
+      | Jaf.ASTExpression { node = Member (_, name, EnumFunction f); loc; _ }
+        :: _ ->
+          (* The value of the enum is the first argument. *)
+          make_hover loc
+            (function_hover { f with name; params = List.drop f.params 1 })
       | Jaf.ASTExpression { node = Ident (_, FunctionName name); loc; _ } :: _
         ->
-          hover_function loc name
+          Option.bind (named_function proj nodes name) ~f:(fun f ->
+              make_hover loc (function_hover f))
       | Jaf.ASTExpression { ty; loc; _ } :: _ ->
           make_hover loc (Jaf.jaf_type_to_string ty)
-      | Jaf.ASTType { ty; location } :: _ -> (
-          match jaf_base_type ty with
-          | Struct (name, _) ->
-              let s = Hashtbl.find_exn proj.ctx.structs name in
-              make_hover location ("class " ^ s.name)
-          | FuncType (Some (name, _)) ->
-              let ft = Hashtbl.find_exn proj.ctx.functypes name in
-              make_hover location ("functype " ^ ft.name)
-          | Delegate (Some (name, _)) ->
-              let dg = Hashtbl.find_exn proj.ctx.delegates name in
-              make_hover location ("delegate " ^ dg.name)
-          | _ -> None)
+      | Jaf.ASTType { ty; location } :: _ ->
+          Option.bind (type_description proj ty) ~f:(make_hover location)
       | (Jaf.ASTStructDecl sdecl as decl) :: _ ->
           make_hover (Jaf.ast_node_pos decl) (Jaf.sdecl_to_string sdecl)
       | _ -> None)
 
+(* The location of the definition of [f], or of its declaration if it has no
+   definition. *)
+let location_of_function proj (f : Jaf.fundecl) =
+  match Jaf.function_entry_of proj.ctx f with
+  | Some { def = Some d; _ } -> d.loc
+  | Some { decl = Some d; _ } -> d.loc
+  | _ -> f.loc
+
 let location_of_func proj name =
-  match Jaf.find_function proj.ctx name with
-  | Some f when Option.is_some f.body -> Some f.loc
-  | _ -> None
+  Option.map (Jaf.find_function proj.ctx name) ~f:(location_of_function proj)
 
 let find_location proj path pos f =
   match find_document proj path with
   | None -> None
   | Some doc -> (
-      match f (get_nodes_for_pos doc pos) with
+      match f doc (get_nodes_for_pos doc pos) with
       | Some loc -> (
           let fname = (fst loc).Lexing.pos_fname in
           match find_document proj fname with
@@ -221,55 +299,62 @@ let find_location proj path pos f =
       | None -> None)
 
 let get_definition proj ~path pos =
-  find_location proj path pos (function
-    | Jaf.ASTExpression { node = Ident (_, LocalVariable v); _ } :: _ ->
-        Some v.location
-    | Jaf.ASTExpression
-        { node = Ident (name, (GlobalVariable _ | GlobalConstant _)); _ }
-      :: _ -> (
-        match Hashtbl.find proj.ctx.globals name with
-        | Some v -> Some v.location
-        | None -> None)
-    | Jaf.ASTExpression { node = Ident (_, FunctionName name); _ } :: _ ->
-        location_of_func proj name
-    | Jaf.ASTExpression { node = Member (_, _, ClassMethod f); _ } :: _ ->
-        location_of_func proj (Jaf.mangled_name f)
-    | Jaf.ASTExpression { node = Member (_, _, HLLFunction (lib, fun_name)); _ }
-      :: _ ->
-        Option.map (Jaf.find_hll_function lib fun_name) ~f:(fun decl ->
-            decl.loc)
-    | Jaf.ASTExpression
-        {
-          node = Member ({ ty = Struct (s_name, _); _ }, m_name, ClassVariable _);
-          _;
-        }
-      :: _ -> (
-        let s = Hashtbl.find_exn proj.ctx.structs s_name in
-        match Hashtbl.find s.members m_name with
-        | Some (MemberVariable v) -> Some v.location
-        | _ -> None)
-    | Jaf.ASTType { ty; _ } :: _ -> (
-        match jaf_base_type ty with
-        | Struct (name, _) -> Some (Hashtbl.find_exn proj.ctx.structs name).loc
-        | FuncType (Some (name, _)) ->
-            Some (Hashtbl.find_exn proj.ctx.functypes name).loc
-        | Delegate (Some (name, _)) ->
-            Some (Hashtbl.find_exn proj.ctx.delegates name).loc
-        | _ -> None)
-    | Jaf.ASTStructDecl (Method d | Constructor d | Destructor d) :: _ ->
-        location_of_func proj (Jaf.mangled_name d)
-    | _ -> None)
+  find_location proj path pos (fun doc nodes ->
+      match nodes with
+      | Jaf.ASTExpression
+          {
+            node =
+              Ident
+                ( _,
+                  ( LocalVariable v
+                  | CapturedVariable (_, v)
+                  | GlobalVariable v
+                  | GlobalConstant v ) );
+            _;
+          }
+        :: _
+      | Jaf.ASTExpression
+          { node = Member (_, _, (ClassVariable v | ClassConst v)); _ }
+        :: _
+      | Jaf.ASTExpression { node = CondDecl v; _ } :: _ ->
+          Some v.location
+      | Jaf.ASTExpression { node = Ident (_, EnumValue (e, _)); _ } :: _ ->
+          Some e.loc
+      | Jaf.ASTExpression { node = Ident (_, FunctionName name); _ } :: _ ->
+          Option.map
+            (named_function proj nodes name)
+            ~f:(location_of_function proj)
+      | Jaf.ASTExpression
+          { node = Member (_, _, (ClassMethod f | EnumFunction f)); _ }
+        :: _
+      | Jaf.ASTExpression { node = FuncAddr (_, Some f); _ } :: _ ->
+          Some (location_of_function proj f)
+      | Jaf.ASTExpression { node = Member (_, _, ClassProperty p); _ } :: _ ->
+          Some p.loc
+      | Jaf.ASTExpression
+          {
+            node = Member (_, fun_name, (HLLFunction (lib, _) | BuiltinHLL lib));
+            _;
+          }
+        :: _ ->
+          Option.first_some (called_function nodes)
+            (Jaf.find_hll_function lib fun_name)
+          |> Option.map ~f:(fun (f : Jaf.fundecl) -> f.loc)
+      | Jaf.ASTExpression { node = Cast (ty, _); _ } :: _ ->
+          type_location proj ty
+      | Jaf.ASTType { ty; _ } :: _ -> type_location proj ty
+      | Jaf.ASTStructDecl (Method d | Constructor d | Destructor d) :: _ ->
+          Some (location_of_function proj d)
+      | Jaf.ASTStructDecl (Property p) :: _ ->
+          List.find p.accessors ~f:(fun a ->
+              range_contains doc.lexbuf.lex_buffer a.func.loc pos)
+          |> Option.map ~f:(fun (a : Jaf.accessor) ->
+              location_of_function proj a.func)
+      | _ -> None)
 
 let get_type_definition proj ~path pos =
-  find_location proj path pos (function
-    | Jaf.ASTExpression { ty; _ } :: _ -> (
-        match jaf_base_type ty with
-        | Struct (name, _) -> Some (Hashtbl.find_exn proj.ctx.structs name).loc
-        | FuncType (Some (name, _)) ->
-            Some (Hashtbl.find_exn proj.ctx.functypes name).loc
-        | Delegate (Some (name, _)) ->
-            Some (Hashtbl.find_exn proj.ctx.delegates name).loc
-        | _ -> None)
+  find_location proj path pos (fun _ -> function
+    | Jaf.ASTExpression { ty; _ } :: _ -> type_location proj ty
     | _ -> None)
 
 (* ---- Find references ---- *)
@@ -278,53 +363,77 @@ type ref_symbol =
   | RefGlobal of string
   | RefFunction of string
   | RefStructMember of string * string
+  | RefProperty of string * string
   | RefStruct of string
   | RefFuncType of string
   | RefDelegate of string
+  | RefEnum of string
+  | RefEnumValue of string * string
   | RefLocalVar of Jaf.location
 
 let loc_equal (a : Jaf.location) (b : Jaf.location) = Poly.equal a b
 
+let type_symbol ty =
+  match jaf_base_type ty with
+  | Struct (name, _) | IFace (name, _) -> Some (RefStruct name)
+  | FuncType (Some (name, _)) -> Some (RefFuncType name)
+  | Delegate (Some (name, _)) -> Some (RefDelegate name)
+  | EnumType (name, _) -> Some (RefEnum name)
+  | _ -> None
+
 let symbol_at_nodes nodes =
   let rec enclosing_struct = function
-    | Jaf.ASTDeclaration (Jaf.StructDef s) :: _ -> Some s.name
+    | Jaf.ASTDeclaration (Jaf.StructDef { name; _ }) :: _
+    | Jaf.ASTDeclaration (Jaf.InterfaceDef { name; _ }) :: _ ->
+        Some name
     | _ :: rest -> enclosing_struct rest
     | [] -> None
   in
   match nodes with
-  | Jaf.ASTExpression { node = Ident (_, LocalVariable v); _ } :: _ ->
+  | Jaf.ASTExpression
+      { node = Ident (_, (LocalVariable v | CapturedVariable (_, v))); _ }
+    :: _ ->
       Some (RefLocalVar v.location)
   | Jaf.ASTExpression
       { node = Ident (name, (GlobalVariable _ | GlobalConstant _)); _ }
     :: _ ->
       Some (RefGlobal name)
+  | Jaf.ASTExpression { node = Ident (_, EnumValue (e, value)); _ } :: _ ->
+      Some (RefEnumValue (e.name, value))
   | Jaf.ASTExpression { node = Ident (_, FunctionName name); _ } :: _
   | Jaf.ASTExpression { node = FuncAddr (name, _); _ } :: _ ->
       Some (RefFunction name)
-  | Jaf.ASTExpression { node = Member (_, _, ClassMethod f); _ } :: _ ->
+  | Jaf.ASTExpression
+      { node = Member (_, _, (ClassMethod f | EnumFunction f)); _ }
+    :: _ ->
       Some (RefFunction (Jaf.mangled_name f))
   | Jaf.ASTExpression
-      {
-        node = Member ({ ty = Struct (s_name, _); _ }, m_name, ClassVariable _);
-        _;
-      }
+      { node = Member (obj, m_name, (ClassVariable _ | ClassConst _)); _ }
     :: _ ->
-      Some (RefStructMember (s_name, m_name))
+      Option.map (class_of_type obj.ty) ~f:(fun s_name ->
+          RefStructMember (s_name, m_name))
+  | Jaf.ASTExpression { node = Member (obj, name, ClassProperty _); _ } :: _ ->
+      Option.map (class_of_type obj.ty) ~f:(fun s_name ->
+          RefProperty (s_name, name))
   | Jaf.ASTExpression { node = MemberAddr (s_name, v); _ } :: _ ->
       Some (RefStructMember (s_name, v.name))
-  | Jaf.ASTType { ty; _ } :: _ -> (
-      match jaf_base_type ty with
-      | Struct (name, _) -> Some (RefStruct name)
-      | FuncType (Some (name, _)) -> Some (RefFuncType name)
-      | Delegate (Some (name, _)) -> Some (RefDelegate name)
-      | _ -> None)
+  | Jaf.ASTExpression { node = Cast (ty, _); _ } :: _
+  | Jaf.ASTType { ty; _ } :: _ ->
+      type_symbol ty
   | Jaf.ASTStructDecl (Method d | Constructor d | Destructor d) :: _ ->
       Some (RefFunction (Jaf.mangled_name d))
+  | Jaf.ASTStructDecl (Property p) :: rest ->
+      Option.map (enclosing_struct rest) ~f:(fun s_name ->
+          RefProperty (s_name, p.name))
   | Jaf.ASTDeclaration (Function d) :: _ ->
       Some (RefFunction (Jaf.mangled_name d))
-  | Jaf.ASTDeclaration (StructDef s) :: _ -> Some (RefStruct s.name)
+  | Jaf.ASTDeclaration (StructDef { name; _ }) :: _
+  | Jaf.ASTDeclaration (InterfaceDef { name; _ }) :: _ ->
+      Some (RefStruct name)
   | Jaf.ASTDeclaration (FuncTypeDef f) :: _ -> Some (RefFuncType f.name)
   | Jaf.ASTDeclaration (DelegateDef f) :: _ -> Some (RefDelegate f.name)
+  | Jaf.ASTDeclaration (Enum { name = Some name; _ }) :: _ ->
+      Some (RefEnum name)
   | Jaf.ASTVariable v :: rest -> (
       match v.kind with
       | GlobalVar -> Some (RefGlobal v.name)
@@ -345,41 +454,46 @@ class reference_collector target ~include_declaration =
     method refs = refs
     method private add loc = refs <- loc :: refs
 
+    method private add_type_reference ty loc =
+      if Option.exists (type_symbol ty) ~f:(Poly.equal target) then self#add loc
+
     method! visit_expression expr =
       (match (expr.node, target) with
-      | Ident (_, LocalVariable v), RefLocalVar tgt
+      | Ident (_, (LocalVariable v | CapturedVariable (_, v))), RefLocalVar tgt
         when loc_equal v.location tgt ->
           self#add expr.loc
       | Ident (name, (GlobalVariable _ | GlobalConstant _)), RefGlobal tgt
         when String.equal name tgt ->
           self#add expr.loc
+      | Ident (_, EnumValue (e, v)), RefEnumValue (te, tv)
+        when String.equal e.name te && String.equal v tv ->
+          self#add expr.loc
       | Ident (_, FunctionName name), RefFunction tgt when String.equal name tgt
         ->
           self#add expr.loc
-      | Member (_, _, ClassMethod f), RefFunction tgt
+      | Member (_, _, (ClassMethod f | EnumFunction f)), RefFunction tgt
         when String.equal (Jaf.mangled_name f) tgt ->
           self#add expr.loc
       | FuncAddr (name, _), RefFunction tgt when String.equal name tgt ->
           self#add expr.loc
-      | ( Member ({ ty = Struct (s, _); _ }, m, ClassVariable _),
+      | ( Member (obj, m, (ClassVariable _ | ClassConst _)),
           RefStructMember (ts, tm) )
-        when String.equal s ts && String.equal m tm ->
+        when Option.exists (class_of_type obj.ty) ~f:(String.equal ts)
+             && String.equal m tm ->
+          self#add expr.loc
+      | Member (obj, m, ClassProperty _), RefProperty (ts, tm)
+        when Option.exists (class_of_type obj.ty) ~f:(String.equal ts)
+             && String.equal m tm ->
           self#add expr.loc
       | MemberAddr (s, v), RefStructMember (ts, tm)
         when String.equal s ts && String.equal v.name tm ->
           self#add expr.loc
+      | Cast (ty, _), _ -> self#add_type_reference ty expr.loc
       | _ -> ());
       super#visit_expression expr
 
     method! visit_type_specifier ts =
-      (match (jaf_base_type ts.ty, target) with
-      | Struct (name, _), RefStruct tgt when String.equal name tgt ->
-          self#add ts.location
-      | FuncType (Some (name, _)), RefFuncType tgt when String.equal name tgt ->
-          self#add ts.location
-      | Delegate (Some (name, _)), RefDelegate tgt when String.equal name tgt ->
-          self#add ts.location
-      | _ -> ());
+      self#add_type_reference ts.ty ts.location;
       super#visit_type_specifier ts
 
     method! visit_variable v =
@@ -397,6 +511,15 @@ class reference_collector target ~include_declaration =
          | _ -> ());
       super#visit_variable v
 
+    method! visit_property p =
+      (if include_declaration then
+         match (target, self#current_struct_name) with
+         | RefProperty (ts, tm), Some s
+           when String.equal s ts && String.equal p.name tm ->
+             self#add p.loc
+         | _ -> ());
+      super#visit_property p
+
     method! visit_fundecl f =
       (if include_declaration then
          match target with
@@ -408,8 +531,11 @@ class reference_collector target ~include_declaration =
     method! visit_declaration d =
       (if include_declaration then
          match (d, target) with
-         | StructDef s, RefStruct tgt when String.equal s.name tgt ->
-             self#add s.loc
+         | StructDef { name; loc; _ }, RefStruct tgt
+         | InterfaceDef { name; loc; _ }, RefStruct tgt
+         | Enum { name = Some name; loc; _ }, RefEnum tgt
+           when String.equal name tgt ->
+             self#add loc
          | FuncTypeDef f, RefFuncType tgt when String.equal f.name tgt ->
              self#add f.loc
          | DelegateDef f, RefDelegate tgt when String.equal f.name tgt ->
@@ -469,7 +595,10 @@ let get_references proj ~path pos ~include_declaration =
                     v#visit_toplevel doc.toplevel;
                     List.rev_append v#refs acc)
           in
-          List.filter_map locs ~f:(location_to_lsp proj))
+          (* The type specifier of a declaration of variables is also the
+             type specifier of its variables. *)
+          List.dedup_and_sort locs ~compare:Poly.compare
+          |> List.filter_map ~f:(location_to_lsp proj))
 
 let get_completion proj ~path pos =
   let text, scope =

@@ -284,44 +284,70 @@ let create ctx ~fname ?hll_import_name ?(decl_only = false) ?previous
   doc
 
 class ast_locator (doc : t) (pos : Lsp.Types.Position.t) =
-  object
+  (* The default argument values in a call are the expressions of the
+     declaration, which can be in another file. *)
+  let contains_pos (loc : Jaf.location) =
+    String.equal (fst loc).pos_fname doc.path
+    && range_contains doc.lexbuf.lex_buffer loc pos
+  in
+  object (self)
     inherit Jaf.ivisitor as super
     val mutable nodes : Jaf.ast_node list = []
     method nodes = nodes
 
+    (* The body of a chain "root?.body" has [ChainRoot] in place of the root,
+       at the location of the root, and the locations of the nodes of the
+       body include the root. A position in the root is in the root only. *)
     method! visit_expression expr =
-      if range_contains doc.lexbuf.lex_buffer expr.loc pos then (
-        nodes <- ASTExpression expr :: nodes;
-        super#visit_expression expr)
+      if contains_pos expr.loc then
+        match expr.node with
+        | ChainRoot -> ()
+        | NullCond (root, body) ->
+            nodes <- ASTExpression expr :: nodes;
+            if contains_pos root.loc then self#visit_expression root
+            else self#visit_expression body
+        | _ ->
+            nodes <- ASTExpression expr :: nodes;
+            super#visit_expression expr
 
     method! visit_statement stmt =
-      if range_contains doc.lexbuf.lex_buffer stmt.loc pos then (
+      if contains_pos stmt.loc then (
         nodes <- ASTStatement stmt :: nodes;
         super#visit_statement stmt)
 
     method! visit_declaration decl =
       let node = Jaf.ASTDeclaration decl in
-      if range_contains doc.lexbuf.lex_buffer (Jaf.ast_node_pos node) pos then (
+      if contains_pos (Jaf.ast_node_pos node) then (
         nodes <- node :: nodes;
         super#visit_declaration decl)
 
     method! visit_struct_declaration decl =
       let node = Jaf.ASTStructDecl decl in
-      if range_contains doc.lexbuf.lex_buffer (Jaf.ast_node_pos node) pos then (
+      if contains_pos (Jaf.ast_node_pos node) then (
         nodes <- node :: nodes;
         super#visit_struct_declaration decl)
 
     method! visit_variable var =
       let node = Jaf.ASTVariable var in
-      if range_contains doc.lexbuf.lex_buffer (Jaf.ast_node_pos node) pos then (
+      if contains_pos (Jaf.ast_node_pos node) then (
         nodes <- node :: nodes;
         super#visit_variable var)
 
     method! visit_type_specifier t =
       let node = Jaf.ASTType t in
-      if range_contains doc.lexbuf.lex_buffer (Jaf.ast_node_pos node) pos then (
+      if contains_pos (Jaf.ast_node_pos node) then (
         nodes <- node :: nodes;
         super#visit_type_specifier t)
+
+    (* The backing field of a property, and the parameters and the return
+       type of its accessors, are made by the parser at the locations of the
+       property and of the accessors. They are not nodes of the source. *)
+    method! visit_property p =
+      self#visit_type_specifier p.type_spec;
+      Option.iter p.backing_field ~f:(fun v ->
+          Option.iter v.initval ~f:self#visit_expression);
+      List.iter p.accessors ~f:(fun a ->
+          Option.iter a.func.body ~f:(List.iter ~f:self#visit_statement))
   end
 
 (* Returns the most specific node first. *)

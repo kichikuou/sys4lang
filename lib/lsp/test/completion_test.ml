@@ -793,3 +793,55 @@ let%expect_test "get_signature_help_comment_in_args" =
         param: [12, 17)
         param: [19, 24)
     |}]
+
+let%expect_test "get_completion of AIN v12 members" =
+  let proj = initialize_project ~pje:"v12.pje" () in
+  let path = testdir_path [ "src"; "v12.jaf" ] in
+  let source = Stdio.In_channel.read_all path in
+  let complete line receiver =
+    let text =
+      String.substr_replace_first source ~pattern:"    float f"
+        ~with_:(Printf.sprintf "\t%s.\n    float f" receiver)
+    in
+    completion_at proj path text
+      (Lsp.Types.Position.create ~line ~character:(String.length receiver + 2))
+  in
+  complete 31 "r";
+  complete 31 "s";
+  complete 31 "c";
+  [%expect
+    {|
+    Area [Method] int Area();
+    Rate [Other] float
+    Width [Other] int
+    w [Field] int
+    Area [Method] int Area();
+    String [Method] string String();
+    |}]
+
+let%expect_test "get_signature_help of AIN v12 calls" =
+  let proj = initialize_project ~pje:"v12.pje" () in
+  let path = testdir_path [ "src"; "v12.jaf" ] in
+  let source = Stdio.In_channel.read_all path in
+  let help call =
+    let text =
+      String.substr_replace_first source ~pattern:"    float f"
+        ~with_:(Printf.sprintf "\t%s\n    float f" call)
+    in
+    List.iter (Project.update_document proj ~path text) ~f:(fun _ -> ());
+    let pos =
+      Lsp.Types.Position.create ~line:31 ~character:(String.length call + 1)
+    in
+    match Project.get_signature_help proj ~path pos with
+    | Some { signatures = s :: _; _ } -> Stdio.print_endline s.label
+    | _ -> Stdio.print_endline "(none)"
+  in
+  help "Id<int>(";
+  help "Color::Parse(";
+  help "c.String(";
+  [%expect
+    {|
+    int Id<int>(int x);
+    option<Color> Color::Parse(string value);
+    string String();
+    |}]

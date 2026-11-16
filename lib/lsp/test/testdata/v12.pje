@@ -1,0 +1,6 @@
+Encoding = "UTF-8"
+#define _AINVERSION 12
+#define _AINMINORVERSION 0
+Source = {
+    "src\v12.jaf",
+}
