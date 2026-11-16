@@ -25,10 +25,13 @@ open CompileError
 let sprintf = Printf.sprintf
 
 (* An lvalue is an expression which denotes a location that can be assigned
-   to. In AIN v11+, a call that returns a reference is an lvalue. A "?." chain
-   is an lvalue if its last element is. *)
+   to. A constant and the value of an enum have no location. In AIN v11+, a
+   call that returns a reference is an lvalue. A "?." chain is an lvalue if
+   its last element is. *)
 let rec is_lvalue ctx = function
   | { ty = TyFunction _; _ } -> false
+  | { node = Ident (_, (GlobalConstant _ | EnumValue _)); _ } -> false
+  | { node = Member (_, _, ClassConst _); _ } -> false
   | { node = Ident _ | Member _ | Subscript _ | New _; _ } -> true
   | { node = Call _; ty = Ref _; _ } -> ctx.version >= 1100
   | { node = NullCond (_, body); _ } -> is_lvalue ctx body

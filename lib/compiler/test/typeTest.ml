@@ -80,6 +80,35 @@ let%expect_test "not lvalue error" =
         2 |     ref int c = 3;
                         ^^^^^ |}]
 
+let%expect_test "constants are not lvalues" =
+  type_test ~ain_version:(11, 0)
+    {|
+      const int K = 1;
+      ref int g = K;
+    |};
+  type_test ~ain_version:(11, 0)
+    {|
+      struct S { const int K = 1; };
+      void f(S s) { s.K = 2; }
+    |};
+  type_test ~ain_version:(12, 0)
+    {|
+      enum E { A };
+      void f() { ref E r = E::A; }
+    |};
+  [%expect
+    {|
+    -:3:15-20: Not an lvalue: K
+        3 |       ref int g = K;
+                          ^^^^^
+    -:3:21-28: Not an lvalue: s.K
+        3 |       void f(S s) { s.K = 2; }
+                                ^^^^^^^
+    -:3:24-32: Not an lvalue: E::A
+        3 |       void f() { ref E r = E::A; }
+                                   ^^^^^^^^
+    |}]
+
 let%expect_test "undefined type error" =
   type_test {|
     undef_t c;
