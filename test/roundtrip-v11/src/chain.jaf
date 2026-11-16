@@ -1,0 +1,28 @@
+int ChainValues(ref CPoint p, ref CPoint q)
+{
+	int x = p?.X ?? 0;
+	string name = p?.Name ?? "";
+	ref CPoint next = p?.Next;
+	int y = p?.Next?.Y ?? -1;
+	int sum = p?.Self()?.Sum() ?? 0;
+	p?.Move(1);
+	int z = p?.X ?? q?.X ?? 3;
+	int w = (p ?? q).Y;
+	string copy = p?.Copy().Name ?? name;
+	p?.X = 1;
+	p?.Y += 2;
+	p?.Name = "a";
+	return x + y + z + w + sum;
+}
+
+void ChainGauge(ref CGauge g, ref CPoint p)
+{
+	g?.Value = 3;
+	g?.Value += 1;
+	g?.Label = "b";
+	g?.Origin <- p;
+	g?.Moved += &OnGauge;
+	g?.Changed += &OnGauge;
+	g?.Update(2);
+}
+

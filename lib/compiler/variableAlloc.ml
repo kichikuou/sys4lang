@@ -315,10 +315,11 @@ class variable_alloc_visitor ctx =
       | _ ->
           compiler_bug "new of a type that is not a struct" (Some (ASTType ts))
 
-    (* A temporary object that [consumer] takes as a reference. *)
+    (* A temporary object that [consumer] takes as a reference. The body of a
+       "?." chain holds its object in the path where the root is not NULL. *)
     method private hold_object consumer (e : expression) =
       match e.node with
-      | RvalueRef inner -> self#hold_object consumer inner
+      | RvalueRef inner | NullCond (_, inner) -> self#hold_object consumer inner
       | _ when Ownership.is_temporary_object e ->
           self#hold (temporary_description consumer) (Ref e.ty) e
       | _ -> ()
@@ -425,6 +426,19 @@ class variable_alloc_visitor ctx =
       | Unary ((PreInc | PreDec), { node = Member (obj, _, ClassProperty _); _ })
         ->
           self#visit_property_object obj
+      | Assign
+          ( op,
+            {
+              node =
+                NullCond (root, { node = Member (obj, _, ClassProperty p); _ });
+              _;
+            },
+            rhs )
+        when has_setter p ->
+          self#visit_expression root;
+          self#visit_property_object obj;
+          self#visit_expression rhs;
+          if Poly.equal op EqAssign then self#hold_setter_argument p rhs
       | _ -> (
           super#visit_expression expr;
           match expr.node with
@@ -444,6 +458,7 @@ class variable_alloc_visitor ctx =
           | New ts ->
               let v = self#new_temporary ts in
               expr.node <- DummyRef (v, clone_expr expr)
+          | NullCoalesce (a, b) -> self#hold_default a b
           | ArrayLiteral es ->
               (* The array is a variable of the block, and is released at the
                  end of the block. *)
@@ -456,6 +471,26 @@ class variable_alloc_visitor ctx =
               self#env#push_var v;
               expr.node <- DummyRef (v, clone_expr expr)
           | _ -> ())
+
+    (* The default value [b] of "a ?? b". Every path leaves a borrowed value
+       if [a] is borrowed, so a new object of [b] is held. If [a] is the
+       location of a scalar, the value of [b] is held in a variable of the
+       type of [a] to make its location. *)
+    method private hold_default (a : expression) (b : expression) =
+      let is_location (e : expression) =
+        match e.node with
+        | DummyRef (v, _) | NullCond (_, { node = DummyRef (v, _); _ }) ->
+            is_ref_scalar v.type_spec.ty
+        | _ -> false
+      in
+      let rec value_type = function
+        | Ref t | Option t -> value_type t
+        | t -> t
+      in
+      if is_location a && is_scalar b.ty then
+        let v = self#add_temporary "<dummy : 右辺値参照化用>" (value_type a.ty) in
+        b.node <- DummyRef (v, clone_expr b)
+      else if Ownership.is_borrowed a then self#hold_object ReferenceArgument b
 
     (* The object of a property that an assignment calls an accessor of. *)
     method private visit_property_object (obj : expression) =
@@ -538,6 +573,18 @@ class variable_alloc_visitor ctx =
           self#visit_property_object obj;
           self#visit_expression rhs;
           self#hold_setter_argument p rhs
+      | RefAssign
+          ( {
+              node =
+                NullCond (root, { node = Member (obj, _, ClassProperty p); _ });
+              _;
+            },
+            rhs )
+        when ctx.version >= 1100 ->
+          self#visit_expression root;
+          self#visit_property_object obj;
+          self#visit_expression rhs;
+          self#hold_setter_argument p rhs
       | _ -> self#visit_other_statement stmt
 
     method private visit_other_statement stmt =
@@ -555,7 +602,9 @@ class variable_alloc_visitor ctx =
       match stmt.node with
       | RefAssign (_, rhs) when ctx.version >= 1100 ->
           self#hold_object ReferenceAssignment rhs
-      | Return (Some ({ node = Call _; _ } as e)) when ctx.version >= 1100 -> (
+      | Return
+          (Some ({ node = Call _ | NullCond (_, { node = Call _; _ }); _ } as e))
+        when ctx.version >= 1100 -> (
           match self#env#current_function with
           | Some { return = { ty = Ref _; _ }; _ } ->
               self#hold_object ReferenceReturn e

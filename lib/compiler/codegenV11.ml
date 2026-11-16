@@ -149,6 +149,33 @@ let object_assign_instruction (t : jaf_type) =
   | Delegate _ -> Some DG_ASSIGN
   | _ -> None
 
+(* The ways of compiling the body of a "?." chain: its value, its lvalue,
+   or the location of the member variable that the chain assigns to. *)
+type chain_mode = ChainValue | ChainLvalue | ChainLocation
+
+(* True if the code of [e] leaves a value and a mark of NULL: a "?." chain,
+   or "a ?? b" of two such expressions. *)
+let rec is_marked (e : expression) =
+  match e.node with
+  | NullCond _ -> true
+  | NullCoalesce (a, b) -> is_marked a && is_marked b
+  | _ -> false
+
+(* The body of the chain whose value a marked expression leaves when its
+   first chain has a value. *)
+let rec marked_body (e : expression) =
+  match e.node with
+  | NullCond (_, b) -> b
+  | NullCoalesce (a, _) -> marked_body a
+  | _ -> e
+
+(* True if [e] is a temporary variable that holds the location of a
+   scalar. *)
+let is_scalar_location (e : expression) =
+  match e.node with
+  | DummyRef (v, _) -> is_ref_scalar v.type_spec.ty
+  | _ -> false
+
 (* A lambda in a method takes the object of the method. *)
 let belongs_to_class (f : fundecl) =
   Option.is_some f.class_name && not f.is_static
@@ -325,18 +352,22 @@ class jaf_compiler ctx debug_info =
           if is_two_word_type e.ty then self#write_instruction1 PUSH 0
       | DummyRef (v, a) -> self#compile_temporary v a
       | RvalueRef a -> self#compile_lvalue a
+      | ChainRoot -> ()
+      | _ when is_marked e -> self#compile_chain_value ChainLvalue e
+      | NullCoalesce (a, b) -> self#compile_coalesce ChainLvalue e a b
       | Ternary (c, a, b) -> self#compile_branches c a b ~f:self#compile_lvalue
       | Seq (a, b) ->
-          self#compile_value a;
-          self#compile_discard a;
+          self#compile_effect a;
           self#compile_lvalue b
       | _ -> self#compile_value e
 
     (** owned value: the value, with a copy of a borrowed object. *)
     method compile_owned (e : expression) =
-      self#compile_value e;
-      if Ownership.holds_object e.ty && Ownership.is_borrowed e then
-        self#write_instruction0 A_REF
+      if is_marked e then self#compile_chain_value ~owned:true ChainValue e
+      else (
+        self#compile_value e;
+        if Ownership.holds_object e.ty && Ownership.is_borrowed e then
+          self#write_instruction0 A_REF)
 
     (** value: the value of the expression. *)
     method compile_value (e : expression) =
@@ -371,8 +402,7 @@ class jaf_compiler ctx debug_info =
       | Binary (op, a, b) -> self#compile_binary e op a b
       | Assign (op, lhs, rhs) -> self#compile_assign e op lhs rhs
       | Seq (a, b) ->
-          self#compile_value a;
-          self#compile_discard a;
+          self#compile_effect a;
           self#compile_value b
       | Ternary (c, a, b) ->
           (* Both branches leave an owned object. *)
@@ -427,8 +457,10 @@ class jaf_compiler ctx debug_info =
           self#compile_lvalue obj;
           self#write_instruction1 PUSH (fun_index (accessor p Get node));
           self#write_instruction1 CALLMETHOD 0
-      | NullCond _ | ChainRoot | NullCoalesce _ ->
-          not_yet_supported "?. and ??" node
+      | ChainRoot -> ()
+      | _ when is_marked e -> self#compile_chain_value ChainValue e
+      | NullCoalesce (a, b) -> self#compile_coalesce ChainValue e a b
+      | NullCond _ -> compiler_bug "unmarked chain" (Some node)
       | ArrayLiteral _ ->
           compiler_bug "array literal without a variable" (Some node)
       | CondDecl _ -> not_yet_supported "interface" node
@@ -458,10 +490,28 @@ class jaf_compiler ctx debug_info =
           | _ -> 2)
       | _ -> 1
 
+    (* Evaluates [e] and discards its value. *)
+    method private compile_effect (e : expression) =
+      if is_marked e then (
+        self#compile_marked ChainValue e;
+        self#write_instruction0 POP;
+        self#compile_discard_marked ChainValue e)
+      else (
+        self#compile_value e;
+        self#compile_discard e)
+
     (** Discards the value of [e]. An owned object is released. *)
     method compile_discard (e : expression) =
       match e.node with
-      | Assign (EqAssign, { node = Member (_, _, ClassProperty p); _ }, _) ->
+      | Assign
+          ( EqAssign,
+            {
+              node =
+                ( Member (_, _, ClassProperty p)
+                | NullCond (_, { node = Member (_, _, ClassProperty p); _ }) );
+              _;
+            },
+            _ ) ->
           (* The value that the set accessor takes. *)
           self#write_instruction0
             (if setter_leaves_owned ~is_v12 p (ASTExpression e) then DELETE
@@ -473,10 +523,16 @@ class jaf_compiler ctx debug_info =
         match e.node with
         | Assign
             ( _,
-              ({
-                 node = Ident _ | Member (_, _, ClassVariable _) | Subscript _;
-                 _;
-               } as lhs),
+              ( ({
+                   node = Ident _ | Member (_, _, ClassVariable _) | Subscript _;
+                   _;
+                 } as lhs)
+              | {
+                  node =
+                    NullCond
+                      (_, ({ node = Member (_, _, ClassVariable _); _ } as lhs));
+                  _;
+                } ),
               _ ) ->
             (* The assignment of an object leaves an owned object, also where
                the type of the assignment is void. *)
@@ -488,6 +544,364 @@ class jaf_compiler ctx debug_info =
         for _ = 1 to self#value_words e do
           self#write_instruction0 POP
         done
+
+    (* --- ?. and ?? --- *)
+
+    (* The number of words of the value of the chain body [body] compiled in
+       [mode]. *)
+    method private chain_words mode (body : expression) =
+      match (mode, body.node) with
+      | ChainLocation, _ -> 2
+      | _ when is_scalar_location body || is_two_word_type body.ty -> 2
+      | ChainLvalue, (Ident _ | Member (_, _, ClassVariable _) | Subscript _)
+        when not (Ownership.holds_object (fst (referent (self#slot_type body))))
+        ->
+          (* The lvalue of a scalar variable is its location. *)
+          2
+      | _ -> ( match body.ty with Void -> 0 | _ -> 1)
+
+    (* The number of words of the value of a marked expression. *)
+    method private marked_words mode (e : expression) =
+      match e.node with
+      | NullCond (_, body) -> self#chain_words mode body
+      | NullCoalesce (a, _) -> self#marked_words mode a
+      | _ -> compiler_bug "unmarked expression" (Some (ASTExpression e))
+
+    (* The number of words of the value of [body] that the chain also checks
+       for NULL, or 0. A NULL value makes the chain take its NULL path. *)
+    method private checked_words mode (body : expression) =
+      let stripped = match body.node with DummyRef (_, e) -> e | _ -> body in
+      match (mode, stripped.node) with
+      | _ when is_scalar_location body -> 2
+      | ChainValue, Call (_, _, (FunctionCall f | MethodCall f)) -> (
+          match f.return.ty with
+          | IFace _ -> 2
+          | Ref t when Ownership.is_object_type t -> 1
+          | _ -> 0)
+      | ChainValue, Member (_, _, ClassVariable v) -> (
+          match v.type_spec.ty with
+          | IFace _ -> 2
+          | t when Ownership.holds_object t -> 1
+          | _ -> 0)
+      | _ -> 0
+
+    method private compile_chain_body mode (body : expression) =
+      match mode with
+      | ChainLocation -> self#compile_location body
+      | ChainLvalue -> self#compile_lvalue body
+      | ChainValue when is_scalar_location body -> self#compile_lvalue body
+      | ChainValue -> self#compile_value body
+
+    (* Emits the check of the root of a chain, then [ok] in the path where
+       the root is not NULL. [ok] leaves [words] words and the mark 0. The
+       NULL path leaves [words] words of -1 and the mark -1. *)
+    method private compile_null_check (root : expression) ~words ~ok =
+      let node = ASTExpression root in
+      let check ~pops ~head =
+        self#write_instruction1 PUSH (-1);
+        self#write_instruction0 EQUALE;
+        let null_addr = current_address + 2 in
+        self#write_instruction1 IFNZ 0;
+        head ();
+        ok ();
+        let join_addr = current_address + 2 in
+        self#write_instruction1 JUMP 0;
+        self#write_address_at null_addr current_address;
+        for _ = 1 to pops do
+          self#write_instruction0 POP
+        done;
+        for _ = 0 to words do
+          self#write_instruction1 PUSH (-1)
+        done;
+        self#write_address_at join_addr current_address
+      in
+      (* A variable is checked at its location. *)
+      let check_variable (v : expression) =
+        self#compile_location v;
+        if snd (referent (self#slot_type v)) then self#write_instruction0 REFREF;
+        self#write_instruction0 DUP2;
+        self#write_instruction0 REF;
+        check ~pops:2 ~head:(fun () -> self#write_instruction0 REF)
+      in
+      match root.node with
+      | _ when is_two_word_type root.ty -> not_yet_supported "interface" node
+      | Cast (_, { ty = IFace _; _ }) -> not_yet_supported "interface" node
+      | Ident (_, (LocalVariable _ | GlobalVariable _ | CapturedVariable _))
+      | Member (_, _, ClassVariable _) ->
+          check_variable root
+      | NullCond (inner, ({ node = Member (_, _, ClassVariable _); _ } as m)) ->
+          (* The member is checked in the path where the object of the inner
+             chain is not NULL. *)
+          self#compile_null_check inner ~words ~ok:(fun () -> check_variable m)
+      | _ ->
+          self#compile_lvalue root;
+          self#write_instruction0 DUP;
+          check ~pops:1 ~head:ignore
+
+    (* root?.body. Leaves the value and the mark. If [owned], an object value
+       is a new reference. *)
+    method private compile_chain ?(owned = false) mode (root : expression)
+        (body : expression) =
+      let words = self#chain_words mode body in
+      self#compile_null_check root ~words ~ok:(fun () ->
+          self#compile_chain_body mode body;
+          (* A_REF fails for NULL, so the copy is made after the check. *)
+          let copy () =
+            if
+              owned
+              && Ownership.holds_object body.ty
+              && Ownership.is_borrowed body
+            then self#write_instruction0 A_REF
+          in
+          match self#checked_words mode body with
+          | 0 ->
+              copy ();
+              self#write_instruction1 PUSH 0
+          | n ->
+              self#write_instruction0 (if n = 2 then DUP_U2 else DUP);
+              self#write_instruction1 PUSH (-1);
+              self#write_instruction0 EQUALE;
+              let null_addr = current_address + 2 in
+              self#write_instruction1 IFNZ 0;
+              copy ();
+              self#write_instruction1 PUSH 0;
+              let join_addr = current_address + 2 in
+              self#write_instruction1 JUMP 0;
+              self#write_address_at null_addr current_address;
+              for _ = 1 to n do
+                self#write_instruction0 POP
+              done;
+              for _ = 0 to n do
+                self#write_instruction1 PUSH (-1)
+              done;
+              self#write_address_at join_addr current_address)
+
+    (* Leaves the value and the mark of a marked expression. "a ?? b" of two
+       marked expressions is NULL if both are NULL. *)
+    method private compile_marked ?owned mode (e : expression) =
+      match e.node with
+      | NullCond (root, body) -> self#compile_chain ?owned mode root body
+      | NullCoalesce (a, b) ->
+          self#compile_marked ?owned mode a;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 EQUALE;
+          let some_addr = current_address + 2 in
+          self#write_instruction1 IFZ 0;
+          self#compile_discard_null mode a;
+          self#compile_marked ?owned mode b;
+          let end_addr = current_address + 2 in
+          self#write_instruction1 JUMP 0;
+          self#write_address_at some_addr current_address;
+          self#write_instruction1 PUSH 0;
+          self#write_address_at end_addr current_address
+      | _ -> compiler_bug "unmarked expression" (Some (ASTExpression e))
+
+    (* Discards the value of a marked expression, below which the mark is
+       consumed. *)
+    method private compile_discard_marked ?(owned = false) mode (e : expression)
+        =
+      let b = marked_body e in
+      match self#marked_words mode e with
+      | 0 -> ()
+      | 1
+        when Ownership.holds_object b.ty
+             && (owned || not (Ownership.is_borrowed b))
+             && not (Poly.equal mode ChainLocation) ->
+          self#write_instruction0 DELETE
+      | n ->
+          for _ = 1 to n do
+            self#write_instruction0 POP
+          done
+
+    (* Discards the value of a marked expression whose mark is -1. *)
+    method private compile_discard_null mode (e : expression) =
+      match self#marked_words mode e with
+      | 0 -> ()
+      | 1 when Ownership.holds_object (marked_body e).ty ->
+          self#write_instruction0 DELETE
+      | n ->
+          for _ = 1 to n do
+            self#write_instruction0 POP
+          done
+
+    (* The value of a marked expression, which is NULL if the mark is -1. *)
+    method private compile_chain_value ?owned mode (e : expression) =
+      let words = self#marked_words mode e in
+      self#compile_marked ?owned mode e;
+      self#write_instruction1 PUSH (-1);
+      self#write_instruction0 EQUALE;
+      let null_addr = current_address + 2 in
+      self#write_instruction1 IFNZ 0;
+      let end_addr = current_address + 2 in
+      self#write_instruction1 JUMP 0;
+      self#write_address_at null_addr current_address;
+      self#write_instruction0 POP;
+      if words = 2 then (
+        self#write_instruction0 POP;
+        self#write_instruction1 PUSH (-1);
+        self#write_instruction1 PUSH 0)
+      else self#write_instruction1 PUSH (-1);
+      self#write_address_at end_addr current_address
+
+    (* a ?? b, where [a] is not marked or [b] is not marked. *)
+    method private compile_coalesce mode (e : expression) (a : expression)
+        (b : expression) =
+      let node = ASTExpression e in
+      (* The default value takes the form of the value of [a]. *)
+      let default ~location =
+        if location then self#compile_lvalue b
+        else
+          match (b.node, e.ty) with
+          | (Null, _ | _, Ref _) when is_v12 -> self#compile_lvalue b
+          | _ when not (Ownership.is_borrowed a) -> self#compile_owned b
+          | _ -> self#compile_value b
+      in
+      let skip_default ~test ~discard ~location =
+        test ();
+        let end_addr = current_address + 2 in
+        self#write_instruction1 IFZ 0;
+        discard ();
+        default ~location;
+        self#write_address_at end_addr current_address;
+        (* The value of a scalar is read from its location. *)
+        if location && Poly.equal mode ChainValue && not (is_ref_scalar e.ty)
+        then self#write_instruction0 REF
+      in
+      let pops n () =
+        for _ = 1 to n do
+          self#write_instruction0 POP
+        done
+      in
+      match a.ty with
+      | _
+        when is_marked a
+             && (match b.node with Null -> true | _ -> false)
+             && is_ref_scalar e.ty ->
+          (* The chain that refers to a scalar member, or NULL. *)
+          self#compile_chain_value ChainLvalue a
+      | _ when is_marked a ->
+          (* The chain also checks its value. *)
+          let a_mode = ChainValue in
+          let location = self#marked_words a_mode a = 2 in
+          skip_default ~location
+            ~test:(fun () ->
+              self#compile_marked a_mode a;
+              self#write_instruction1 PUSH (-1);
+              self#write_instruction0 EQUALE)
+            ~discard:(fun () -> self#compile_discard_null a_mode a)
+      | Option _ -> not_yet_supported "enum" node
+      | IFace _ -> not_yet_supported "interface" node
+      | _ when is_scalar_location a || is_ref_scalar a.ty ->
+          skip_default ~location:true
+            ~test:(fun () ->
+              self#compile_lvalue a;
+              self#write_instruction0 DUP_U2;
+              self#write_instruction1 PUSH (-1);
+              self#write_instruction0 EQUALE)
+            ~discard:(pops 2)
+      | _ ->
+          self#compile_lvalue a;
+          self#write_instruction0 DUP;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 EQUALE;
+          let end_addr = current_address + 2 in
+          self#write_instruction1 IFZ 0;
+          self#write_instruction0 POP;
+          self#compile_lvalue b;
+          self#write_address_at end_addr current_address
+
+    (* root?.body op= rhs. Both paths leave the value of the assignment. *)
+    method private compile_null_cond_assign ?(discard = false) (e : expression)
+        op (root : expression) (body : expression) (rhs : expression) =
+      let node = ASTExpression e in
+      let in_both_paths ~test ~assign ~pops ~null_value =
+        test ();
+        self#write_instruction1 PUSH (-1);
+        self#write_instruction0 EQUALE;
+        let null_addr = current_address + 2 in
+        self#write_instruction1 IFNZ 0;
+        assign ();
+        if discard then self#compile_discard e;
+        let end_addr = current_address + 2 in
+        self#write_instruction1 JUMP 0;
+        self#write_address_at null_addr current_address;
+        for _ = 1 to pops do
+          self#write_instruction0 POP
+        done;
+        null_value ();
+        if discard then self#compile_discard e;
+        self#write_address_at end_addr current_address
+      in
+      match body.node with
+      | Member (obj, _, ClassProperty p) ->
+          in_both_paths
+            ~test:(fun () -> self#compile_chain ChainLvalue root obj)
+            ~assign:(fun () ->
+              self#compile_property_assign e op
+                { obj with node = ChainRoot }
+                p rhs)
+            ~pops:(self#chain_words ChainLvalue obj)
+            ~null_value:(fun () ->
+              match (op, e.ty) with
+              | _, Void -> ()
+              | EqAssign, _ -> self#compile_setter_value p rhs node
+              | _ -> self#compile_owned rhs)
+      | Member (_, _, ClassVariable _) ->
+          in_both_paths
+            ~test:(fun () -> self#compile_chain ChainLocation root body)
+            ~assign:(fun () ->
+              self#compile_variable_assign e op body rhs ~compile_lhs:(fun () ->
+                  self#compile_lvalue_of_location body))
+            ~pops:2
+            ~null_value:(fun () ->
+              match body.ty with
+              | Delegate _ -> self#compile_delegate_value rhs
+              | _ -> self#compile_owned rhs)
+      | _ -> compiler_bug "invalid null-conditional assignment" (Some node)
+
+    (* root?.body <- rhs. *)
+    method private compile_null_cond_ref_assign node (root : expression)
+        (body : expression) (rhs : expression) =
+      let in_path ~test ~assign ~pops =
+        test ();
+        self#write_instruction1 PUSH (-1);
+        self#write_instruction0 EQUALE;
+        let null_addr = current_address + 2 in
+        self#write_instruction1 IFNZ 0;
+        assign ();
+        let end_addr = current_address + 2 in
+        self#write_instruction1 JUMP 0;
+        self#write_address_at null_addr current_address;
+        for _ = 1 to pops do
+          self#write_instruction0 POP
+        done;
+        self#write_address_at end_addr current_address
+      in
+      match body.node with
+      | Member (obj, _, ClassProperty p) ->
+          in_path
+            ~test:(fun () -> self#compile_chain ChainLvalue root obj)
+            ~assign:(fun () ->
+              self#compile_property_ref_assign node
+                { obj with node = ChainRoot }
+                p rhs)
+            ~pops:(self#chain_words ChainLvalue obj)
+      | Member (_, _, ClassVariable _) -> (
+          match self#slot_type body with
+          | IFace _ -> not_yet_supported "interface" node
+          | t ->
+              in_path
+                ~test:(fun () -> self#compile_chain ChainLocation root body)
+                ~assign:(fun () ->
+                  self#compile_reference_assign ~is_init:false t rhs)
+                ~pops:2)
+      | _ -> compiler_bug "invalid null-conditional assignment" (Some node)
+
+    (* The lvalue of the variable [e] from its location on the stack. *)
+    method private compile_lvalue_of_location (e : expression) =
+      let t, indirect = referent (self#slot_type e) in
+      if indirect then self#write_instruction0 REFREF;
+      if Ownership.holds_object t then self#write_instruction0 REF
 
     (* --- temporaries --- *)
 
@@ -624,6 +1038,14 @@ class jaf_compiler ctx debug_info =
       | LogOr -> self#compile_logical ~short_circuit:IFNZ ~value:1 a b
       | RefEqual | RefNEqual -> (
           match (a.ty, b.ty) with
+          | Option _, _ when is_marked a ->
+              (* The mark tells whether the chain has a value. *)
+              self#compile_marked ChainValue a;
+              self#write_instruction0 SWAP;
+              self#compile_discard_marked ChainValue a;
+              self#write_instruction1 PUSH (-1);
+              self#write_instruction0
+                (match op with RefEqual -> EQUALE | _ -> NOTE)
           | IFace _, _ | _, IFace _ -> not_yet_supported "interface" node
           | ta, tb when is_ref_scalar ta || is_ref_scalar tb ->
               (* The locations of the scalars are compared. *)
@@ -718,13 +1140,19 @@ class jaf_compiler ctx debug_info =
     method private compile_assign (e : expression) op (lhs : expression)
         (rhs : expression) =
       match lhs.node with
+      | NullCond (root, body) ->
+          self#compile_null_cond_assign e op root body rhs
       | Member (obj, _, ClassProperty p) ->
           self#compile_property_assign e op obj p rhs
       | _ -> self#compile_variable_assign e op lhs rhs
 
-    method private compile_variable_assign (e : expression) op
+    (* [compile_lhs] compiles the lvalue of [lhs]. *)
+    method private compile_variable_assign ?compile_lhs (e : expression) op
         (lhs : expression) (rhs : expression) =
       let node = ASTExpression e in
+      let compile_lhs =
+        Option.value compile_lhs ~default:(fun () -> self#compile_lvalue lhs)
+      in
       (* The assignment to a reference to an object assigns to the
          object. *)
       let t =
@@ -736,7 +1164,7 @@ class jaf_compiler ctx debug_info =
         | _ -> lhs.ty
       in
       let assign instruction ~rhs:compile_rhs =
-        self#compile_lvalue lhs;
+        compile_lhs ();
         compile_rhs rhs;
         self#write_instruction0 instruction
       in
@@ -790,24 +1218,12 @@ class jaf_compiler ctx debug_info =
               self#compile_arguments [ Some rhs ] f)
       | EqAssign ->
           let f = accessor p Set node in
-          let t = setter_type p node in
           self#compile_accessor_call obj f ~args:(fun () ->
-              match t with
-              | IFace _ -> not_yet_supported "interface" node
-              | Ref t when is_v12 ->
-                  (* The set accessor takes a copy of the object. *)
-                  (match t with
-                  | Delegate _ -> self#compile_delegate_value rhs
-                  | _ -> self#compile_owned rhs);
-                  self#write_instruction0 DUP_X2
-              | Ref _ ->
-                  self#compile_lvalue rhs;
-                  self#write_instruction0 DUP_X2
-              | t ->
-                  self#compile_argument (Some rhs) t;
-                  self#write_instruction0 DUP_X2;
-                  if Ownership.is_object_type t then
-                    self#write_instruction0 A_REF)
+              self#compile_setter_value p rhs node;
+              self#write_instruction0 DUP_X2;
+              (* The set accessor takes its own copy of a string. *)
+              if Ownership.is_object_type (setter_type p node) then
+                self#write_instruction0 A_REF)
       | op ->
           let binop =
             match Opcodes.binary_op_of_assign op with
@@ -822,6 +1238,18 @@ class jaf_compiler ctx debug_info =
           self#write_instruction0 DUP_X2;
           if Ownership.is_object_type e.ty then self#write_instruction0 A_REF;
           self#write_instruction1 CALLMETHOD 1
+
+    (* The value of an assignment to [p], which the set accessor takes. *)
+    method private compile_setter_value (p : property) (rhs : expression) node =
+      match setter_type p node with
+      | IFace _ -> not_yet_supported "interface" node
+      | Ref t when is_v12 -> (
+          (* The set accessor takes a copy of the object. *)
+          match t with
+          | Delegate _ -> self#compile_delegate_value rhs
+          | _ -> self#compile_owned rhs)
+      | Ref _ -> self#compile_lvalue rhs
+      | t -> self#compile_argument (Some rhs) t
 
     (* obj.P <- rhs. The set accessor takes a reference. *)
     method private compile_property_ref_assign node (obj : expression)
@@ -1104,6 +1532,28 @@ class jaf_compiler ctx debug_info =
           self#write_instruction0
             (Option.value_exn (object_assign_instruction ty));
           self#write_instruction0 POP
+      | Assign
+          ( ((PlusAssign | MinusAssign) as op),
+            {
+              node =
+                NullCond
+                  ( root,
+                    ({
+                       node = Member (_, _, ClassVariable _);
+                       ty = Delegate _;
+                       _;
+                     } as body) );
+              _;
+            },
+            rhs ) ->
+          (* Each path releases its delegate. *)
+          self#compile_null_cond_assign ~discard:true e op root body rhs;
+          self#release_temporaries
+      | _ when is_marked e ->
+          self#compile_marked ChainValue e;
+          self#release_temporaries;
+          self#write_instruction0 POP;
+          self#compile_discard_marked ChainValue e
       | _ ->
           self#compile_value e;
           self#release_temporaries;
@@ -1199,7 +1649,11 @@ class jaf_compiler ctx debug_info =
       | RefAssign ({ node = Member (obj, _, ClassProperty p); _ }, rhs) ->
           self#compile_property_ref_assign (ASTStatement stmt) obj p rhs;
           self#release_temporaries
-      | RefAssign _ -> not_yet_supported "?." (ASTStatement stmt)
+      | RefAssign ({ node = NullCond (root, body); _ }, rhs) ->
+          self#compile_null_cond_ref_assign (ASTStatement stmt) root body rhs;
+          self#release_temporaries
+      | RefAssign _ ->
+          compiler_bug "invalid reference assignment" (Some (ASTStatement stmt))
       | ForEach
           {
             reverse;

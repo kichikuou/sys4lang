@@ -41,14 +41,14 @@ let is_class_cast_of_interface (e : expression) =
   match e.node with Cast (Struct _, { ty = IFace _; _ }) -> true | _ -> false
 
 (* True if the value of [e] is borrowed. The values of variables, members,
-   elements, this, and temporary variables are borrowed. Any other value is
-   owned. *)
+   elements, this, and temporary variables are borrowed. A "?." chain is NULL
+   or the value of its body. Any other value is owned. *)
 let rec is_borrowed (e : expression) =
   match e.node with
   | Ident _ | Member (_, _, ClassVariable _) | Subscript _ | This | DummyRef _
     ->
       true
-  | Seq (_, b) -> is_borrowed b
+  | Seq (_, b) | NullCond (_, b) -> is_borrowed b
   | NullCoalesce (a, b) -> is_borrowed a && is_borrowed b
   | _ -> is_class_cast_of_interface e
 

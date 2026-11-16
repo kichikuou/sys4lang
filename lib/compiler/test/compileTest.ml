@@ -2913,3 +2913,686 @@ let%expect_test "event accessors" =
     040: CALLMETHOD 0
     046: RETURN
     |}]
+
+let%expect_test "roots of ?. chains" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "F")
+    {|
+    class C {
+    public:
+      int n;
+      ref C next;
+      ref C Next() { return this.next; }
+    };
+    void F(ref C c) {
+      c?.n;
+      c?.next?.n;
+      c?.Next()?.n;
+    }
+  |};
+  [%expect
+    {|
+    030: FUNC F
+    036: PUSHLOCALPAGE
+    038: PUSH 0
+    044: DUP2
+    046: REF
+    048: PUSH -1
+    054: EQUALE
+    056: IFNZ 84
+    062: REF
+    064: PUSH 0
+    070: REF
+    072: PUSH 0
+    078: JUMP 100
+    084: POP
+    086: POP
+    088: PUSH -1
+    094: PUSH -1
+    100: POP
+    102: POP
+    104: PUSHLOCALPAGE
+    106: PUSH 0
+    112: DUP2
+    114: REF
+    116: PUSH -1
+    122: EQUALE
+    124: IFNZ 200
+    130: REF
+    132: PUSH 1
+    138: DUP2
+    140: REF
+    142: PUSH -1
+    148: EQUALE
+    150: IFNZ 178
+    156: REF
+    158: PUSH 0
+    164: REF
+    166: PUSH 0
+    172: JUMP 194
+    178: POP
+    180: POP
+    182: PUSH -1
+    188: PUSH -1
+    194: JUMP 216
+    200: POP
+    202: POP
+    204: PUSH -1
+    210: PUSH -1
+    216: POP
+    218: POP
+    220: PUSHLOCALPAGE
+    222: PUSH 0
+    228: DUP2
+    230: REF
+    232: PUSH -1
+    238: EQUALE
+    240: IFNZ 298
+    246: REF
+    248: PUSH 1
+    254: CALLMETHOD 0
+    260: PUSHLOCALPAGE
+    262: PUSH 1
+    268: REF
+    270: DELETE
+    272: PUSHLOCALPAGE
+    274: SWAP
+    276: PUSH 1
+    282: SWAP
+    284: ASSIGN
+    286: PUSH 0
+    292: JUMP 314
+    298: POP
+    300: POP
+    302: PUSH -1
+    308: PUSH -1
+    314: PUSH -1
+    320: EQUALE
+    322: IFNZ 334
+    328: JUMP 342
+    334: POP
+    336: PUSH -1
+    342: DUP
+    344: PUSH -1
+    350: EQUALE
+    352: IFNZ 378
+    358: PUSH 0
+    364: REF
+    366: PUSH 0
+    372: JUMP 392
+    378: POP
+    380: PUSH -1
+    386: PUSH -1
+    392: PUSHLOCALPAGE
+    394: PUSH 1
+    400: DUP2
+    402: REF
+    404: DELETE
+    406: PUSH -1
+    412: ASSIGN
+    414: POP
+    416: POP
+    418: POP
+    420: RETURN
+    422: ENDFUNC F
+    |}]
+
+let%expect_test "values of ?. chains" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "F")
+    ~hlls:
+      [
+        ( "Array.hll",
+          "void Free(ref array<hll_param> self);\n\
+           ref hll_param Last(ref array<hll_param> self);" );
+      ]
+    {|
+    class C {
+    public:
+      string s;
+      array<int> a;
+      ref C next;
+    };
+    void F(ref C c, ref C d) {
+      string s = c?.s ?? "";
+      int i = c?.a.Last() ?? 1;
+      int j = c?.a.Last() ?? d?.a.Last() ?? 2;
+      bool b = c?.s === NULL;
+      ref C r = c?.next;
+    }
+  |};
+  [%expect
+    {|
+    000: FUNC F
+    006: PUSHLOCALPAGE
+    008: PUSH 2
+    014: REF
+    016: PUSHLOCALPAGE
+    018: PUSH 0
+    024: DUP2
+    026: REF
+    028: PUSH -1
+    034: EQUALE
+    036: IFNZ 100
+    042: REF
+    044: PUSH 0
+    050: REF
+    052: DUP
+    054: PUSH -1
+    060: EQUALE
+    062: IFNZ 80
+    068: PUSH 0
+    074: JUMP 94
+    080: POP
+    082: PUSH -1
+    088: PUSH -1
+    094: JUMP 116
+    100: POP
+    102: POP
+    104: PUSH -1
+    110: PUSH -1
+    116: PUSH -1
+    122: EQUALE
+    124: IFZ 164
+    130: DELETE
+    132: S_PUSH ""
+    138: PUSHLOCALPAGE
+    140: PUSH 3
+    146: REF
+    148: DELETE
+    150: PUSHLOCALPAGE
+    152: SWAP
+    154: PUSH 3
+    160: SWAP
+    162: ASSIGN
+    164: A_REF
+    166: S_ASSIGN
+    168: PUSHLOCALPAGE
+    170: PUSH 3
+    176: DUP2
+    178: REF
+    180: DELETE
+    182: PUSH -1
+    188: ASSIGN
+    190: POP
+    192: DELETE
+    194: PUSHLOCALPAGE
+    196: PUSH 4
+    202: PUSHLOCALPAGE
+    204: PUSH 0
+    210: DUP2
+    212: REF
+    214: PUSH -1
+    220: EQUALE
+    222: IFNZ 338
+    228: REF
+    230: PUSH 1
+    236: REF
+    238: CALLHLL library(0), library_function(1), 10
+    252: PUSHLOCALPAGE
+    254: PUSH 5
+    260: REF
+    262: DELETE
+    264: PUSHLOCALPAGE
+    266: DUP_X2
+    268: POP
+    270: PUSH 5
+    276: DUP_X2
+    278: POP
+    280: R_ASSIGN
+    282: DUP_U2
+    284: PUSH -1
+    290: EQUALE
+    292: IFNZ 310
+    298: PUSH 0
+    304: JUMP 332
+    310: POP
+    312: POP
+    314: PUSH -1
+    320: PUSH -1
+    326: PUSH -1
+    332: JUMP 360
+    338: POP
+    340: POP
+    342: PUSH -1
+    348: PUSH -1
+    354: PUSH -1
+    360: PUSH -1
+    366: EQUALE
+    368: IFZ 408
+    374: POP
+    376: POP
+    378: PUSH 1
+    384: PUSHLOCALPAGE
+    386: SWAP
+    388: PUSH 7
+    394: SWAP
+    396: ASSIGN
+    398: POP
+    400: PUSHLOCALPAGE
+    402: PUSH 7
+    408: REF
+    410: ASSIGN
+    412: PUSHLOCALPAGE
+    414: PUSH 5
+    420: DUP2
+    422: REF
+    424: DELETE
+    426: PUSH -1
+    432: ASSIGN
+    434: POP
+    436: POP
+    438: PUSHLOCALPAGE
+    440: PUSH 8
+    446: PUSHLOCALPAGE
+    448: PUSH 0
+    454: DUP2
+    456: REF
+    458: PUSH -1
+    464: EQUALE
+    466: IFNZ 582
+    472: REF
+    474: PUSH 1
+    480: REF
+    482: CALLHLL library(0), library_function(1), 10
+    496: PUSHLOCALPAGE
+    498: PUSH 9
+    504: REF
+    506: DELETE
+    508: PUSHLOCALPAGE
+    510: DUP_X2
+    512: POP
+    514: PUSH 9
+    520: DUP_X2
+    522: POP
+    524: R_ASSIGN
+    526: DUP_U2
+    528: PUSH -1
+    534: EQUALE
+    536: IFNZ 554
+    542: PUSH 0
+    548: JUMP 576
+    554: POP
+    556: POP
+    558: PUSH -1
+    564: PUSH -1
+    570: PUSH -1
+    576: JUMP 604
+    582: POP
+    584: POP
+    586: PUSH -1
+    592: PUSH -1
+    598: PUSH -1
+    604: PUSH -1
+    610: EQUALE
+    612: IFZ 854
+    618: POP
+    620: POP
+    622: PUSHLOCALPAGE
+    624: PUSH 1
+    630: DUP2
+    632: REF
+    634: PUSH -1
+    640: EQUALE
+    642: IFNZ 758
+    648: REF
+    650: PUSH 1
+    656: REF
+    658: CALLHLL library(0), library_function(1), 10
+    672: PUSHLOCALPAGE
+    674: PUSH 11
+    680: REF
+    682: DELETE
+    684: PUSHLOCALPAGE
+    686: DUP_X2
+    688: POP
+    690: PUSH 11
+    696: DUP_X2
+    698: POP
+    700: R_ASSIGN
+    702: DUP_U2
+    704: PUSH -1
+    710: EQUALE
+    712: IFNZ 730
+    718: PUSH 0
+    724: JUMP 752
+    730: POP
+    732: POP
+    734: PUSH -1
+    740: PUSH -1
+    746: PUSH -1
+    752: JUMP 780
+    758: POP
+    760: POP
+    762: PUSH -1
+    768: PUSH -1
+    774: PUSH -1
+    780: PUSH -1
+    786: EQUALE
+    788: IFZ 828
+    794: POP
+    796: POP
+    798: PUSH 2
+    804: PUSHLOCALPAGE
+    806: SWAP
+    808: PUSH 13
+    814: SWAP
+    816: ASSIGN
+    818: POP
+    820: PUSHLOCALPAGE
+    822: PUSH 13
+    828: REF
+    830: PUSHLOCALPAGE
+    832: SWAP
+    834: PUSH 14
+    840: SWAP
+    842: ASSIGN
+    844: POP
+    846: PUSHLOCALPAGE
+    848: PUSH 14
+    854: REF
+    856: ASSIGN
+    858: PUSHLOCALPAGE
+    860: PUSH 11
+    866: DUP2
+    868: REF
+    870: DELETE
+    872: PUSH -1
+    878: ASSIGN
+    880: POP
+    882: PUSHLOCALPAGE
+    884: PUSH 9
+    890: DUP2
+    892: REF
+    894: DELETE
+    896: PUSH -1
+    902: ASSIGN
+    904: POP
+    906: POP
+    908: PUSHLOCALPAGE
+    910: PUSH 15
+    916: PUSHLOCALPAGE
+    918: PUSH 0
+    924: DUP2
+    926: REF
+    928: PUSH -1
+    934: EQUALE
+    936: IFNZ 1000
+    942: REF
+    944: PUSH 0
+    950: REF
+    952: DUP
+    954: PUSH -1
+    960: EQUALE
+    962: IFNZ 980
+    968: PUSH 0
+    974: JUMP 994
+    980: POP
+    982: PUSH -1
+    988: PUSH -1
+    994: JUMP 1016
+    1000: POP
+    1002: POP
+    1004: PUSH -1
+    1010: PUSH -1
+    1016: SWAP
+    1018: POP
+    1020: PUSH -1
+    1026: EQUALE
+    1028: ITOB
+    1030: ASSIGN
+    1032: POP
+    1034: PUSHLOCALPAGE
+    1036: PUSH 16
+    1042: DUP2
+    1044: REF
+    1046: DELETE
+    1048: PUSHLOCALPAGE
+    1050: PUSH 0
+    1056: DUP2
+    1058: REF
+    1060: PUSH -1
+    1066: EQUALE
+    1068: IFNZ 1096
+    1074: REF
+    1076: PUSH 2
+    1082: REF
+    1084: PUSH 0
+    1090: JUMP 1112
+    1096: POP
+    1098: POP
+    1100: PUSH -1
+    1106: PUSH -1
+    1112: PUSH -1
+    1118: EQUALE
+    1120: IFNZ 1132
+    1126: JUMP 1140
+    1132: POP
+    1134: PUSH -1
+    1140: ASSIGN
+    1142: SP_INC
+    1144: RETURN
+    1146: ENDFUNC F
+    |}]
+
+let%expect_test "?? of references" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "F")
+    ~hlls:
+      [
+        ( "Array.hll",
+          "void Free(ref array<hll_param> self);\n\
+           ref hll_param Last(ref array<hll_param> self);" );
+      ]
+    {|
+    class C { public: int n; };
+    void F(ref C c, ref C d, array<int> a) {
+      int n = (c ?? d).n;
+      int m = a.Last() ?? 3;
+    }
+  |};
+  [%expect
+    {|
+    000: FUNC F
+    006: PUSHLOCALPAGE
+    008: PUSH 3
+    014: PUSHLOCALPAGE
+    016: PUSH 0
+    022: REF
+    024: DUP
+    026: PUSH -1
+    032: EQUALE
+    034: IFZ 52
+    040: POP
+    042: PUSHLOCALPAGE
+    044: PUSH 1
+    050: REF
+    052: PUSH 0
+    058: REF
+    060: ASSIGN
+    062: POP
+    064: PUSHLOCALPAGE
+    066: PUSH 4
+    072: PUSHLOCALPAGE
+    074: PUSH 2
+    080: REF
+    082: CALLHLL library(0), library_function(1), 10
+    096: PUSHLOCALPAGE
+    098: PUSH 5
+    104: REF
+    106: DELETE
+    108: PUSHLOCALPAGE
+    110: DUP_X2
+    112: POP
+    114: PUSH 5
+    120: DUP_X2
+    122: POP
+    124: R_ASSIGN
+    126: DUP_U2
+    128: PUSH -1
+    134: EQUALE
+    136: IFZ 176
+    142: POP
+    144: POP
+    146: PUSH 3
+    152: PUSHLOCALPAGE
+    154: SWAP
+    156: PUSH 7
+    162: SWAP
+    164: ASSIGN
+    166: POP
+    168: PUSHLOCALPAGE
+    170: PUSH 7
+    176: REF
+    178: ASSIGN
+    180: PUSHLOCALPAGE
+    182: PUSH 5
+    188: DUP2
+    190: REF
+    192: DELETE
+    194: PUSH -1
+    200: ASSIGN
+    202: POP
+    204: POP
+    206: RETURN
+    208: ENDFUNC F
+    |}]
+
+let%expect_test "null-conditional assignments" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "C@F")
+    {|
+    delegate void D();
+    void H() {}
+    class C {
+    public:
+      int n;
+      ref C next;
+      D d;
+      int P { get; set; }
+      void F(ref C c, ref C o);
+    };
+    void C::F(ref C c, ref C o) {
+      c?.n = 1;
+      c?.P = 2;
+      c?.d += &H;
+      c?.next <- o;
+    }
+  |};
+  [%expect
+    {|
+    070: FUNC C@F
+    076: PUSHLOCALPAGE
+    078: PUSH 0
+    084: DUP2
+    086: REF
+    088: PUSH -1
+    094: EQUALE
+    096: IFNZ 122
+    102: REF
+    104: PUSH 0
+    110: PUSH 0
+    116: JUMP 144
+    122: POP
+    124: POP
+    126: PUSH -1
+    132: PUSH -1
+    138: PUSH -1
+    144: PUSH -1
+    150: EQUALE
+    152: IFNZ 172
+    158: PUSH 1
+    164: ASSIGN
+    166: JUMP 182
+    172: POP
+    174: POP
+    176: PUSH 1
+    182: POP
+    184: PUSHLOCALPAGE
+    186: PUSH 0
+    192: DUP2
+    194: REF
+    196: PUSH -1
+    202: EQUALE
+    204: IFNZ 224
+    210: REF
+    212: PUSH 0
+    218: JUMP 240
+    224: POP
+    226: POP
+    228: PUSH -1
+    234: PUSH -1
+    240: PUSH -1
+    246: EQUALE
+    248: IFNZ 280
+    254: PUSH 3
+    260: PUSH 2
+    266: DUP_X2
+    268: CALLMETHOD 1
+    274: JUMP 288
+    280: POP
+    282: PUSH 2
+    288: POP
+    290: PUSHLOCALPAGE
+    292: PUSH 0
+    298: DUP2
+    300: REF
+    302: PUSH -1
+    308: EQUALE
+    310: IFNZ 336
+    316: REF
+    318: PUSH 2
+    324: PUSH 0
+    330: JUMP 358
+    336: POP
+    338: POP
+    340: PUSH -1
+    346: PUSH -1
+    352: PUSH -1
+    358: PUSH -1
+    364: EQUALE
+    366: IFNZ 400
+    372: REF
+    374: PUSH 1
+    380: PUSH -1
+    386: SWAP
+    388: DG_NEW_FROM_METHOD
+    390: DG_PLUSA
+    392: DELETE
+    394: JUMP 422
+    400: POP
+    402: POP
+    404: PUSH 1
+    410: PUSH -1
+    416: SWAP
+    418: DG_NEW_FROM_METHOD
+    420: DELETE
+    422: PUSHLOCALPAGE
+    424: PUSH 0
+    430: DUP2
+    432: REF
+    434: PUSH -1
+    440: EQUALE
+    442: IFNZ 468
+    448: REF
+    450: PUSH 1
+    456: PUSH 0
+    462: JUMP 490
+    468: POP
+    470: POP
+    472: PUSH -1
+    478: PUSH -1
+    484: PUSH -1
+    490: PUSH -1
+    496: EQUALE
+    498: IFNZ 532
+    504: DUP2
+    506: REF
+    508: PUSHLOCALPAGE
+    510: PUSH 1
+    516: REF
+    518: SWAP
+    520: DELETE
+    522: ASSIGN
+    524: SP_INC
+    526: JUMP 536
+    532: POP
+    534: POP
+    536: RETURN
+    |}]
