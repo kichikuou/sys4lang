@@ -84,6 +84,7 @@ let rec copy_expr s (e : expression) : expression =
     | Seq (a, b) -> Seq (expr a, expr b)
     | Ternary (a, b, c) -> Ternary (expr a, expr b, expr c)
     | Cast (t, a) -> Cast (subst_type s t, expr a)
+    | ToInterface a -> ToInterface (expr a)
     | Subscript (a, b) -> Subscript (expr a, expr b)
     | Member (a, name, k) -> Member (expr a, name, k)
     | Call (f, args, k) ->

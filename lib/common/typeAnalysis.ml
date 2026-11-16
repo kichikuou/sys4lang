@@ -1039,6 +1039,7 @@ class type_analyze_visitor ctx =
       | ArrayLiteral es -> self#type_array_literal expr es
       | Generic (t, type_args) -> self#type_generic expr t type_args
       | CondDecl _ -> expr.ty <- Bool
+      | ToInterface _ -> ()
 
     (* An array value is not an expression statement, except for the value of
        a call and of an assignment in AIN v11+, and for an array literal in

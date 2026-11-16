@@ -92,8 +92,16 @@ let layout_pass ctx program =
       | Function { class_name = None; _ } -> true
       | _ -> false)
   in
+  (* The code of the functions of the enums follows the initializers. *)
+  let is_enum = function Enum _ -> true | _ -> false in
+  let enums = List.filter jafs ~f:is_enum in
+  let program =
+    List.map program ~f:(function
+      | Jaf (name, jaf) -> Jaf (name, List.filter jaf ~f:(Fn.non is_enum))
+      | hll -> hll)
+  in
   let null = Function (Initializers.null_function ()) in
-  program @ [ Jaf ("", global @ classes @ [ null ]) ]
+  program @ [ Jaf ("", global @ classes @ enums @ [ null ]) ]
 
 (* pass 3: Type analysis. The analysis makes the instances of function
    templates and method templates, and their bodies can make more instances.

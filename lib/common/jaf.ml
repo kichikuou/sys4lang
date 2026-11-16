@@ -197,6 +197,9 @@ and ast_expression =
   | Seq of expression * expression
   | Ternary of expression * expression * expression
   | Cast of jaf_type * expression
+  (* The implicit conversion of an object of a class to an interface that
+     the class implements. The type of the expression is the interface. *)
+  | ToInterface of expression
   | Subscript of expression * expression
   | Member of expression * string * member_type
   | Call of expression * expression option list * call_type
@@ -709,7 +712,7 @@ class ivisitor =
           self#visit_expression a;
           self#visit_expression b;
           self#visit_expression c
-      | Cast (_, obj) -> self#visit_expression obj
+      | Cast (_, obj) | ToInterface obj -> self#visit_expression obj
       | Subscript (arr, i) ->
           self#visit_expression arr;
           self#visit_expression i
@@ -979,6 +982,7 @@ let rec expr_to_string (e : expression) =
       sprintf "%s ? %s : %s" (expr_to_string a) (expr_to_string b)
         (expr_to_string c)
   | Cast (t, e) -> sprintf "(%s)%s" (jaf_type_to_string t) (expr_to_string e)
+  | ToInterface e -> expr_to_string e
   | Subscript (e, i) -> sprintf "%s[%s]" (expr_to_string e) (expr_to_string i)
   | Member (e, s, _) -> sprintf "%s.%s" (expr_to_string e) s
   | Call (f, args, _) ->

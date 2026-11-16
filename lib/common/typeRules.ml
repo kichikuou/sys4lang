@@ -418,7 +418,8 @@ let check_interface_value ctx parent t (rhs : expression) =
   maybe_deref ctx rhs;
   match (t, rhs.ty) with
   | IFace (_, i), Struct (name, _) when implements ctx name i ->
-      insert_cast t rhs
+      rhs.node <- ToInterface (clone_expr rhs);
+      rhs.ty <- t
   | _ -> type_check ctx parent t rhs
 
 (* Checks that the value of [rhs] can be put in a location of the type [t]:

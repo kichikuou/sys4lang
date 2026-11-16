@@ -58,9 +58,6 @@ let element_type (t : jaf_type) =
   | String | Ref String -> Jaf.Int
   | _ -> compiler_bug ("subscript of " ^ jaf_type_to_string t) None
 
-let not_yet_supported what node =
-  compile_error (what ^ " is not yet supported in AIN v11 and later") node
-
 (* The lambdas that [visit] finds, except the ones in other lambdas. *)
 let find_lambdas visit =
   let found = ref [] in
@@ -169,11 +166,12 @@ let rec marked_body (e : expression) =
   | NullCoalesce (a, _) -> marked_body a
   | _ -> e
 
-(* True if [e] is a temporary variable that holds the location of a
-   scalar. *)
+(* True if [e] is a temporary variable or a member variable that holds the
+   location of a scalar. *)
 let is_scalar_location (e : expression) =
   match e.node with
-  | DummyRef (v, _) -> is_ref_scalar v.type_spec.ty
+  | DummyRef (v, _) | Member (_, _, ClassVariable v) ->
+      is_ref_scalar v.type_spec.ty
   | _ -> false
 
 (* A lambda in a method takes the object of the method. *)
@@ -288,14 +286,16 @@ class jaf_compiler ctx debug_info =
 
     (* --- locations --- *)
 
-    (* The type of the slot of a variable, a member, or an element. *)
+    (* The type of the slot of a variable, a member, or an element. The
+       variable of "interface x = C(e)" holds an interface value that refers
+       to an object of the class C. *)
     method private slot_type (e : expression) =
       match e.node with
       | Ident (_, (LocalVariable v | GlobalVariable v | CapturedVariable (_, v)))
-      | Member (_, _, ClassVariable v) ->
-          if v.is_interface_decl then
-            not_yet_supported "interface variable" (ASTExpression e);
-          v.type_spec.ty
+      | Member (_, _, ClassVariable v) -> (
+          match v.type_spec.ty with
+          | Struct (name, i) when v.is_interface_decl -> IFace (name, i)
+          | t -> t)
       | Subscript (a, _) -> element_type a.ty
       | _ -> compiler_bug "not a variable" (Some (ASTExpression e))
 
@@ -310,8 +310,11 @@ class jaf_compiler ctx debug_info =
       | Subscript (a, i) -> (
           self#compile_lvalue a;
           self#compile_value i;
+          (* An element of an array of interfaces takes two slots. *)
           match element_type a.ty with
-          | IFace _ -> not_yet_supported "interface" (ASTExpression e)
+          | IFace _ ->
+              self#write_instruction1 PUSH 2;
+              self#write_instruction0 MUL
           | _ -> ())
       | Ident (_, CapturedVariable (depth, v)) ->
           (* The local page of the function that declares the variable. *)
@@ -326,15 +329,121 @@ class jaf_compiler ctx debug_info =
       let t, indirect = referent (self#slot_type e) in
       self#compile_location e;
       if indirect then self#write_instruction0 REFREF;
-      if Ownership.holds_object t then self#write_instruction0 REF
+      match t with
+      | IFace _ when not (is_two_word_type e.ty) ->
+          (* The object of the variable of "interface x = C(e)" *)
+          self#write_instruction0 REFREF;
+          self#write_instruction0 POP
+      | _ -> if Ownership.holds_object t then self#write_instruction0 REF
 
     method private compile_variable_value (e : expression) =
       let t, indirect = referent (self#slot_type e) in
       self#compile_location e;
       if indirect then self#write_instruction0 REFREF;
       match t with
-      | IFace _ -> self#write_instruction0 REFREF
+      | IFace _ ->
+          self#write_instruction0 REFREF;
+          if not (is_two_word_type e.ty) then self#write_instruction0 POP
       | _ -> self#write_instruction0 REF
+
+    (* --- interfaces --- *)
+
+    (* The offset of the methods of the interface [iface] in the vtable of the
+       class [class_name]. *)
+    method private interface_offset class_name iface node =
+      match
+        List.find (Hashtbl.find_exn ctx.structs class_name).interfaces
+          ~f:(fun (i, _) -> i.index = iface)
+      with
+      | Some (_, offset) -> offset
+      | None ->
+          compiler_bug (class_name ^ " does not implement the interface") node
+
+    (* Replaces the interface value on the stack with its object and the
+       function of the method [f] of the interface [iface], which the vtable
+       of the object has at the offset of the interface value plus the
+       position of [f] in the interface. *)
+    method private compile_virtual_method iface (f : fundecl) node =
+      let position =
+        List.find_mapi (Hashtbl.find_exn ctx.structs iface).vtable
+          ~f:(fun k e ->
+            if Option.equal Int.equal (entry_fundecl e).index f.index then
+              Some k
+            else None)
+      in
+      match position with
+      | Some k ->
+          self#write_instruction0 DUP_U2;
+          self#write_instruction1 PUSH 0;
+          self#write_instruction0 REF;
+          self#write_instruction0 SWAP;
+          self#write_instruction1 PUSH k;
+          self#write_instruction0 ADD;
+          self#write_instruction0 REF
+      | None -> compiler_bug (f.name ^ " is not a method of " ^ iface) node
+
+    (* The interface value [obj] and the function of its method [f]. *)
+    method private compile_interface_method (obj : expression) (f : fundecl)
+        node =
+      match obj.ty with
+      | IFace (iface, _) ->
+          self#compile_value obj;
+          self#compile_virtual_method iface f node
+      | _ -> compiler_bug "not an interface value" node
+
+    (* The object of the interface value of [e]: the first slot of a
+       variable, or the first word of a value. *)
+    method private compile_interface_object (e : expression) =
+      match e.node with
+      | Ident _ | Member (_, _, ClassVariable _) | Subscript _ ->
+          self#compile_lvalue e;
+          self#write_instruction0 REF
+      | _ ->
+          self#compile_value e;
+          self#write_instruction0 POP
+
+    (* X_ICAST leaves the value of the object of [e] as the class or the
+       interface [s], and a flag that is -1 if the cast fails. The value is
+       NULL if the cast fails. *)
+    method private compile_interface_cast s (e : expression) =
+      self#compile_interface_object e;
+      self#write_instruction1 X_ICAST s
+
+    (* The interface value of [rhs] for a variable of an interface type, or
+       of "interface x = C(e)". An object of the class C has the offset 0. *)
+    method private compile_interface_value (rhs : expression) =
+      match (rhs.node, rhs.ty) with
+      | Cast (Struct (_, s), ({ ty = IFace _; _ } as a)), _ ->
+          self#compile_interface_cast s a;
+          self#write_instruction0 POP
+      | Null, _ ->
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction1 PUSH 0
+      | _, IFace _ -> self#compile_value rhs
+      | _ ->
+          self#compile_lvalue rhs;
+          self#write_instruction1 PUSH 0
+
+    (* Makes the variable of two slots at the location on the stack hold the
+       interface value of [rhs]. An assignment releases the old object after
+       [rhs] is evaluated. *)
+    method private compile_interface_assign ~is_init (rhs : expression) =
+      self#write_instruction0 DUP2;
+      self#write_instruction0 REF;
+      if is_init then (
+        self#write_instruction0 DELETE;
+        self#compile_interface_value rhs)
+      else (
+        self#compile_interface_value rhs;
+        self#write_instruction0 DUP_X2;
+        self#write_instruction0 POP;
+        self#write_instruction0 DUP_X2;
+        self#write_instruction0 POP;
+        self#write_instruction0 DELETE);
+      self#write_instruction0 R_ASSIGN;
+      self#write_instruction0 POP;
+      (* The variable takes a reference to the object. *)
+      self#write_instruction0 (match rhs.node with Null -> POP | _ -> SP_INC)
 
     (* --- the four ways of compiling an expression --- *)
 
@@ -412,6 +521,14 @@ class jaf_compiler ctx debug_info =
           in
           self#compile_branches c a b ~f
       | Cast (t, a) -> self#compile_cast e t a
+      | ToInterface a -> (
+          (* The object and the offset of the methods of the interface *)
+          match (a.ty, e.ty) with
+          | (Struct (name, _) | Ref (Struct (name, _))), IFace (_, i) ->
+              self#compile_lvalue a;
+              self#write_instruction1 PUSH
+                (self#interface_offset name i (Some node))
+          | _ -> compiler_bug "invalid conversion to an interface" (Some node))
       | Call (callee, args, call_type) ->
           self#compile_call e callee args call_type
       | DummyRef (v, a) ->
@@ -439,10 +556,10 @@ class jaf_compiler ctx debug_info =
       | FuncAddr (_, Some f) -> self#write_instruction1 PUSH (fun_index f)
       | FuncAddr (_, None) -> compiler_bug "unresolved function" (Some node)
       | MemberAddr (_, v) -> self#write_instruction1 PUSH (var_index v)
-      | Member ({ ty = IFace _; _ }, _, ClassMethod _) ->
-          not_yet_supported "interface" node
+      | Member (({ ty = IFace _; _ } as obj), _, ClassMethod f) ->
+          self#compile_interface_method obj f (Some node)
       | Member (_, _, ClassMethod f) when f.is_static ->
-          not_yet_supported "static method" node
+          compiler_bug "static method with an object" (Some node)
       | Member (obj, _, ClassMethod f) ->
           (* A method value is the object and the function. *)
           self#compile_lvalue obj;
@@ -451,8 +568,9 @@ class jaf_compiler ctx debug_info =
           if belongs_to_class f then self#write_instruction0 PUSHSTRUCTPAGE
           else self#write_instruction1 PUSH (-1);
           self#write_instruction1 PUSH (fun_index f)
-      | Member ({ ty = IFace _; _ }, _, ClassProperty _) ->
-          not_yet_supported "interface" node
+      | Member (({ ty = IFace _; _ } as obj), _, ClassProperty p) ->
+          self#compile_interface_method obj (accessor p Get node) (Some node);
+          self#write_instruction1 CALLMETHOD 0
       | Member (obj, _, ClassProperty p) ->
           self#compile_lvalue obj;
           self#write_instruction1 PUSH (fun_index (accessor p Get node));
@@ -463,7 +581,7 @@ class jaf_compiler ctx debug_info =
       | NullCond _ -> compiler_bug "unmarked chain" (Some node)
       | ArrayLiteral _ ->
           compiler_bug "array literal without a variable" (Some node)
-      | CondDecl _ -> not_yet_supported "interface" node
+      | CondDecl v -> self#compile_condition_declaration v
 
     (* c ? a : b, where [f] compiles the branches. *)
     method private compile_branches c a b ~f =
@@ -477,12 +595,35 @@ class jaf_compiler ctx debug_info =
       f b;
       self#write_address_at jump_addr current_address
 
+    (* The location of the variable [v] that holds the value of the option
+       [o], or the location (-1, 0) if [o] has no value. *)
+    method private compile_option_location (v : variable) (o : expression) =
+      self#compile_value o;
+      self#write_instruction1 PUSH (-1);
+      self#write_instruction0 EQUALE;
+      let null_addr = current_address + 2 in
+      self#write_instruction1 IFNZ 0;
+      self#write_instruction0 PUSHLOCALPAGE;
+      self#write_instruction0 SWAP;
+      self#write_instruction1 PUSH (var_index v);
+      self#write_instruction0 SWAP;
+      self#write_instruction0 ASSIGN;
+      self#write_instruction0 POP;
+      self#local_ref (var_index v);
+      let end_addr = current_address + 2 in
+      self#write_instruction1 JUMP 0;
+      self#write_address_at null_addr current_address;
+      self#write_instruction0 POP;
+      self#write_instruction1 PUSH (-1);
+      self#write_instruction1 PUSH 0;
+      self#write_address_at end_addr current_address
+
     (* The number of words of the value of [e]. A variable of a reference to a
        scalar gives the scalar. *)
     method private value_words (e : expression) =
       match e.ty with
       | Void -> 0
-      | IFace _ | TyMethod _ -> 2
+      | IFace _ | TyMethod _ | Option _ -> 2
       | t when is_ref_scalar t -> (
           match e.node with
           | Ident _ | Member _ | Subscript _ -> 1
@@ -617,26 +758,57 @@ class jaf_compiler ctx debug_info =
       in
       (* A variable is checked at its location. *)
       let check_variable (v : expression) =
+        let t, indirect = referent (self#slot_type v) in
         self#compile_location v;
-        if snd (referent (self#slot_type v)) then self#write_instruction0 REFREF;
+        if indirect then self#write_instruction0 REFREF;
         self#write_instruction0 DUP2;
         self#write_instruction0 REF;
-        check ~pops:2 ~head:(fun () -> self#write_instruction0 REF)
+        check ~pops:2 ~head:(fun () ->
+            match t with
+            | IFace _ ->
+                self#write_instruction0 REFREF;
+                (* The object of the variable of "interface x = C(e)" *)
+                if not (is_two_word_type v.ty) then self#write_instruction0 POP
+            | _ -> self#write_instruction0 REF)
+      in
+      let is_variable (e : expression) =
+        match e.node with
+        | Ident (_, (LocalVariable _ | GlobalVariable _ | CapturedVariable _))
+        | Member (_, _, ClassVariable _) ->
+            true
+        | Subscript (a, _) -> (
+            match element_type a.ty with IFace _ -> true | _ -> false)
+        | _ -> false
+      in
+      let check_root (r : expression) =
+        match (r.node, r.ty) with
+        | _ when is_variable r -> check_variable r
+        | Cast (t, ({ ty = IFace _; _ } as a)), _ ->
+            (* The flag of X_ICAST tells whether the cast succeeds. *)
+            let s =
+              match t with
+              | Struct (_, s) | IFace (_, s) -> s
+              | _ -> compiler_bug "invalid cast of an interface" (Some node)
+            in
+            self#compile_interface_cast s a;
+            check ~pops:2 ~head:(fun () ->
+                match t with Struct _ -> self#write_instruction0 POP | _ -> ())
+        | _, IFace _ ->
+            self#compile_value r;
+            self#write_instruction0 DUP_U2;
+            check ~pops:2 ~head:ignore
+        | _ ->
+            self#compile_lvalue r;
+            self#write_instruction0 DUP;
+            check ~pops:1 ~head:ignore
       in
       match root.node with
-      | _ when is_two_word_type root.ty -> not_yet_supported "interface" node
-      | Cast (_, { ty = IFace _; _ }) -> not_yet_supported "interface" node
-      | Ident (_, (LocalVariable _ | GlobalVariable _ | CapturedVariable _))
-      | Member (_, _, ClassVariable _) ->
-          check_variable root
-      | NullCond (inner, ({ node = Member (_, _, ClassVariable _); _ } as m)) ->
-          (* The member is checked in the path where the object of the inner
-             chain is not NULL. *)
-          self#compile_null_check inner ~words ~ok:(fun () -> check_variable m)
-      | _ ->
-          self#compile_lvalue root;
-          self#write_instruction0 DUP;
-          check ~pops:1 ~head:ignore
+      | NullCond (inner, m)
+        when is_variable m || match m.ty with IFace _ -> true | _ -> false ->
+          (* The value of the inner chain is checked in the path where the
+             object of the inner chain is not NULL. *)
+          self#compile_null_check inner ~words ~ok:(fun () -> check_root m)
+      | _ -> check_root root
 
     (* root?.body. Leaves the value and the mark. If [owned], an object value
        is a new reference. *)
@@ -727,11 +899,49 @@ class jaf_compiler ctx debug_info =
     (* The value of a marked expression, which is NULL if the mark is -1. *)
     method private compile_chain_value ?owned mode (e : expression) =
       let words = self#marked_words mode e in
-      self#compile_marked ?owned mode e;
+      (* The chain of a property of an interface type of a class leaves the
+         object and a placeholder. The get accessor is called after the
+         check. *)
+      let interface_property =
+        let of_get (get : expression) =
+          match get.node with
+          | Member (obj, name, (ClassProperty _ as p))
+            when not (is_two_word_type obj.ty) ->
+              Some
+                ( obj,
+                  {
+                    get with
+                    node = Member ({ obj with node = ChainRoot }, name, p);
+                  } )
+          | _ -> None
+        in
+        match (mode, e.node) with
+        | ChainValue, NullCond (root, ({ ty = IFace _; _ } as body)) -> (
+            match body.node with
+            | DummyRef (v, get) ->
+                Option.map (of_get get) ~f:(fun (obj, get) ->
+                    (root, obj, { body with node = DummyRef (v, get) }))
+            | _ ->
+                Option.map (of_get body) ~f:(fun (obj, get) -> (root, obj, get))
+            )
+        | _ -> None
+      in
+      (match interface_property with
+      | Some (root, obj, _) ->
+          self#compile_null_check root ~words ~ok:(fun () ->
+              self#compile_lvalue obj;
+              self#write_instruction1 PUSH 0;
+              self#write_instruction1 PUSH 0)
+      | None -> self#compile_marked ?owned mode e);
       self#write_instruction1 PUSH (-1);
       self#write_instruction0 EQUALE;
       let null_addr = current_address + 2 in
       self#write_instruction1 IFNZ 0;
+      (match interface_property with
+      | Some (_, _, get) ->
+          self#write_instruction0 POP;
+          self#compile_value get
+      | None -> ());
       let end_addr = current_address + 2 in
       self#write_instruction1 JUMP 0;
       self#write_address_at null_addr current_address;
@@ -789,8 +999,32 @@ class jaf_compiler ctx debug_info =
               self#write_instruction1 PUSH (-1);
               self#write_instruction0 EQUALE)
             ~discard:(fun () -> self#compile_discard_null a_mode a)
-      | Option _ -> not_yet_supported "enum" node
-      | IFace _ -> not_yet_supported "interface" node
+      | Option _ when is_ref_scalar e.ty -> (
+          match a.node with
+          | DummyRef (v, o) -> self#compile_option_location v o
+          | _ -> compiler_bug "option without a temporary" (Some node))
+      | Option _ ->
+          (* The value and the mark of the option *)
+          self#compile_value a;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 EQUALE;
+          let end_addr = current_address + 2 in
+          self#write_instruction1 IFZ 0;
+          self#write_instruction0 POP;
+          self#compile_value b;
+          self#write_address_at end_addr current_address
+      | IFace _ ->
+          (* The object of the interface value is checked. *)
+          self#compile_value a;
+          self#write_instruction0 DUP_U2;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 EQUALE;
+          let end_addr = current_address + 2 in
+          self#write_instruction1 IFZ 0;
+          self#write_instruction0 POP;
+          self#write_instruction0 POP;
+          self#compile_interface_value b;
+          self#write_address_at end_addr current_address
       | _ when is_scalar_location a || is_ref_scalar a.ty ->
           skip_default ~location:true
             ~test:(fun () ->
@@ -886,15 +1120,14 @@ class jaf_compiler ctx debug_info =
                 { obj with node = ChainRoot }
                 p rhs)
             ~pops:(self#chain_words ChainLvalue obj)
-      | Member (_, _, ClassVariable _) -> (
-          match self#slot_type body with
-          | IFace _ -> not_yet_supported "interface" node
-          | t ->
-              in_path
-                ~test:(fun () -> self#compile_chain ChainLocation root body)
-                ~assign:(fun () ->
-                  self#compile_reference_assign ~is_init:false t rhs)
-                ~pops:2)
+      | Member (_, _, ClassVariable _) ->
+          in_path
+            ~test:(fun () -> self#compile_chain ChainLocation root body)
+            ~assign:(fun () ->
+              match self#slot_type body with
+              | IFace _ -> self#compile_interface_assign ~is_init:false rhs
+              | t -> self#compile_reference_assign ~is_init:false t rhs)
+            ~pops:2
       | _ -> compiler_bug "invalid null-conditional assignment" (Some node)
 
     (* The lvalue of the variable [e] from its location on the stack. *)
@@ -1046,7 +1279,20 @@ class jaf_compiler ctx debug_info =
               self#write_instruction1 PUSH (-1);
               self#write_instruction0
                 (match op with RefEqual -> EQUALE | _ -> NOTE)
-          | IFace _, _ | _, IFace _ -> not_yet_supported "interface" node
+          | IFace _, _ | _, IFace _ ->
+              (* The objects of the interface values are compared. *)
+              let operand (x : expression) =
+                match (x.node, x.ty) with
+                | Null, _ -> self#write_instruction1 PUSH (-1)
+                | _, IFace _ ->
+                    self#compile_value x;
+                    self#write_instruction0 POP
+                | _ -> self#compile_lvalue x
+              in
+              operand a;
+              operand b;
+              self#write_instruction0
+                (match op with RefEqual -> EQUALE | _ -> NOTE)
           | ta, tb when is_ref_scalar ta || is_ref_scalar tb ->
               (* The locations of the scalars are compared. *)
               self#compile_lvalue a;
@@ -1133,7 +1379,19 @@ class jaf_compiler ctx debug_info =
           self#compile_value a;
           self#write_instruction1 PUSH (-1);
           self#write_instruction0 SWAP
-      | _ -> not_yet_supported "cast" (ASTExpression e)
+      | IFace _, IFace (_, j) ->
+          self#compile_interface_cast j a;
+          self#write_instruction0 POP
+      | IFace _, Struct (_, c) ->
+          (* The object, which the interface value keeps *)
+          self#compile_interface_cast c a;
+          self#write_instruction0 POP;
+          self#write_instruction0 POP
+      | (Struct _ | Ref (Struct _)), IFace (_, i) ->
+          self#compile_lvalue a;
+          self#write_instruction1 X_ICAST i;
+          self#write_instruction0 POP
+      | _ -> compiler_bug "invalid cast" (Some (ASTExpression e))
 
     (* --- assignments --- *)
 
@@ -1181,7 +1439,7 @@ class jaf_compiler ctx debug_info =
             | PlusAssign -> DG_PLUSA
             | _ -> DG_MINUSA)
             ~rhs:self#compile_delegate_value
-      | IFace _, _ -> not_yet_supported "interface" node
+      | IFace _, _ -> compiler_bug "assignment to an interface" (Some node)
       | t, op -> (
           let t = match t with EnumType _ -> Jaf.Int | t -> t in
           match Opcodes.assign op t with
@@ -1194,8 +1452,11 @@ class jaf_compiler ctx debug_info =
        arguments. *)
     method private compile_accessor_call (obj : expression) (f : fundecl) ~args
         =
-      self#compile_lvalue obj;
-      self#write_instruction1 PUSH (fun_index f);
+      (match obj.ty with
+      | IFace _ -> self#compile_interface_method obj f None
+      | _ ->
+          self#compile_lvalue obj;
+          self#write_instruction1 PUSH (fun_index f));
       args ();
       self#write_instruction1 CALLMETHOD (param_slots f)
 
@@ -1206,9 +1467,6 @@ class jaf_compiler ctx debug_info =
     method private compile_property_assign (e : expression) op
         (obj : expression) (p : property) (rhs : expression) =
       let node = ASTExpression e in
-      (match obj.ty with
-      | IFace _ -> not_yet_supported "interface" node
-      | _ -> ());
       match op with
       | (PlusAssign | MinusAssign) when p.is_event ->
           let f =
@@ -1242,7 +1500,7 @@ class jaf_compiler ctx debug_info =
     (* The value of an assignment to [p], which the set accessor takes. *)
     method private compile_setter_value (p : property) (rhs : expression) node =
       match setter_type p node with
-      | IFace _ -> not_yet_supported "interface" node
+      | IFace _ -> compiler_bug "= to an interface property" (Some node)
       | Ref t when is_v12 -> (
           (* The set accessor takes a copy of the object. *)
           match t with
@@ -1255,48 +1513,61 @@ class jaf_compiler ctx debug_info =
     method private compile_property_ref_assign node (obj : expression)
         (p : property) (rhs : expression) =
       let f = accessor p Set node in
-      match (obj.ty, setter_type p node) with
-      | IFace _, _ | _, IFace _ -> not_yet_supported "interface" node
-      | _, t ->
-          self#compile_accessor_call obj f ~args:(fun () ->
-              self#compile_argument (Some rhs) t)
+      self#compile_accessor_call obj f ~args:(fun () ->
+          self#compile_argument (Some rhs) (setter_type p node))
 
     (* ++obj.P and --obj.P. The value is the value of the get accessor after
        the set accessor. *)
     method private compile_property_incdec (e : expression) op
         (obj : expression) (p : property) =
       let node = ASTExpression e in
-      (match obj.ty with
-      | IFace _ -> not_yet_supported "interface" node
-      | _ -> ());
-      self#compile_property_get_for_set obj p ~twice:true node;
-      self#write_instruction1 PUSH 1;
-      self#write_instruction0
-        (self#property_operator e.ty
-           (match op with PreInc -> Plus | _ -> Minus)
-           node);
-      self#write_instruction1 CALLMETHOD 1;
-      self#write_instruction0 POP;
-      self#write_instruction1 PUSH (fun_index (accessor p Get node));
-      self#write_instruction1 CALLMETHOD 0
+      match obj.ty with
+      | IFace _ ->
+          (* The value is the value that the set accessor takes. *)
+          self#compile_property_assign e
+            (match op with PreInc -> PlusAssign | _ -> MinusAssign)
+            obj p
+            (make_expr ~ty:Int ~loc:e.loc (ConstInt 1))
+      | _ ->
+          self#compile_property_get_for_set obj p ~twice:true node;
+          self#write_instruction1 PUSH 1;
+          self#write_instruction0
+            (self#property_operator e.ty
+               (match op with PreInc -> Plus | _ -> Minus)
+               node);
+          self#write_instruction1 CALLMETHOD 1;
+          self#write_instruction0 POP;
+          self#write_instruction1 PUSH (fun_index (accessor p Get node));
+          self#write_instruction1 CALLMETHOD 0
 
     (* Leaves the object and the set accessor of [p], and the value of the get
        accessor. The object is evaluated once. If [twice] is true, the object
-       is also left below them, with a 0 above it. *)
+       of a class is also left below them, with a 0 above it. *)
     method private compile_property_get_for_set (obj : expression) p ~twice node
         =
-      self#compile_lvalue obj;
-      self#write_instruction1 PUSH 0;
-      self#write_instruction0 DUP2;
-      if twice then self#write_instruction0 DUP2;
-      self#write_instruction0 POP;
-      self#write_instruction1 PUSH (fun_index (accessor p Set node));
-      self#write_instruction0 DUP_X2;
-      self#write_instruction0 POP;
-      self#write_instruction0 SWAP;
-      self#write_instruction0 POP;
-      self#write_instruction1 PUSH (fun_index (accessor p Get node));
-      self#write_instruction1 CALLMETHOD 0
+      match obj.ty with
+      | IFace (iface, _) ->
+          self#compile_value obj;
+          self#write_instruction0 DUP2;
+          self#compile_virtual_method iface (accessor p Set node) (Some node);
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction0 SWAP;
+          self#compile_virtual_method iface (accessor p Get node) (Some node);
+          self#write_instruction1 CALLMETHOD 0
+      | _ ->
+          self#compile_lvalue obj;
+          self#write_instruction1 PUSH 0;
+          self#write_instruction0 DUP2;
+          if twice then self#write_instruction0 DUP2;
+          self#write_instruction0 POP;
+          self#write_instruction1 PUSH (fun_index (accessor p Set node));
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction0 SWAP;
+          self#write_instruction0 POP;
+          self#write_instruction1 PUSH (fun_index (accessor p Get node));
+          self#write_instruction1 CALLMETHOD 0
 
     method private property_operator (t : jaf_type) op node =
       let t = match t with EnumType _ -> Jaf.Int | t -> t in
@@ -1452,8 +1723,10 @@ class jaf_compiler ctx debug_info =
           self#write_instruction1 CALLFUNC (fun_index f)
       | MethodCall f -> (
           match callee.node with
-          | Member ({ ty = IFace _; _ }, _, _) ->
-              not_yet_supported "interface" node
+          | Member (({ ty = IFace _; _ } as obj), _, _) ->
+              self#compile_interface_method obj f (Some node);
+              self#compile_arguments args f;
+              self#write_instruction1 CALLMETHOD (param_slots f)
           | Member (obj, _, _) ->
               self#compile_lvalue obj;
               self#write_instruction1 PUSH (fun_index f);
@@ -1571,8 +1844,6 @@ class jaf_compiler ctx debug_info =
       | Expression e -> self#compile_expression_statement e
       | Compound stmts -> self#compile_block stmts
       | Label name -> self#add_label name stmt
-      | If ({ node = CondDecl _; _ }, _, _) ->
-          not_yet_supported "interface" (ASTStatement stmt)
       | If (test, con, alt) -> self#compile_if test con alt
       | While (test, body) ->
           let loop_addr = current_address in
@@ -1628,16 +1899,17 @@ class jaf_compiler ctx debug_info =
              as lhs),
             rhs ) ->
           let t = self#slot_type lhs in
-          (match t with
-          | IFace _ -> not_yet_supported "interface" (ASTStatement stmt)
-          | _ -> ());
           self#compile_location lhs;
           (* The element variable of foreach refers to the element. *)
           (match t with
           | VarRef _ -> self#write_instruction0 REFREF
           | _ -> ());
-          let t = match t with VarRef t -> t | t -> t in
-          self#compile_reference_assign ~is_init:false t rhs;
+          (match t with
+          | IFace _ | VarRef (IFace _) ->
+              (* The backing field of an auto-implemented property takes the
+                 value as a declaration does. *)
+              self#compile_interface_assign ~is_init:in_auto_accessor rhs
+          | VarRef t | t -> self#compile_reference_assign ~is_init:false t rhs);
           self#release_temporaries
       | ObjSwap (a, b) ->
           self#compile_location a;
@@ -1673,9 +1945,6 @@ class jaf_compiler ctx debug_info =
         | Ref (Array t) -> t
         | _ -> compiler_bug "foreach over a non-array" (Some (ASTExpression e))
       in
-      (match elem_t with
-      | IFace _ -> not_yet_supported "interface" (ASTExpression e)
-      | _ -> ());
       let i = var_index index and c_i = var_index c in
       let numof () =
         self#local_ref c_i;
@@ -1713,6 +1982,11 @@ class jaf_compiler ctx debug_info =
       self#write_instruction0 REF;
       self#local_ref i;
       self#write_instruction0 REF;
+      (match elem_t with
+      | IFace _ ->
+          self#write_instruction1 PUSH 2;
+          self#write_instruction0 MUL
+      | _ -> ());
       self#write_instruction0 R_ASSIGN;
       self#write_instruction0 POP;
       self#write_instruction0 POP;
@@ -1723,15 +1997,48 @@ class jaf_compiler ctx debug_info =
       self#local_delete c_i;
       self#end_scope ()
 
+    (* The variable of "interface x = T(e)" in the condition of an if
+       statement takes the result of the cast. The value is true if the cast
+       succeeds. *)
+    method private compile_condition_declaration (v : variable) =
+      match (v.type_spec.ty, v.initval) with
+      | ( (Struct (_, s) | IFace (_, s)),
+          Some { node = Cast (_, ({ ty = IFace _; _ } as e)); _ } ) ->
+          self#compile_interface_cast s e;
+          self#write_instruction0 POP;
+          self#write_instruction0 PUSHLOCALPAGE;
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction1 PUSH (var_index v);
+          self#write_instruction0 DUP_X2;
+          self#write_instruction0 POP;
+          self#write_instruction0 R_ASSIGN;
+          self#write_instruction0 POP;
+          self#write_instruction0 DUP;
+          self#write_instruction0 SP_INC;
+          self#write_instruction1 PUSH (-1);
+          self#write_instruction0 NOTE
+      | _ ->
+          compiler_bug "invalid declaration in a condition"
+            (Some (ASTVariable v))
+
     method private compile_if test con alt =
       let has_else =
         match alt.node with EmptyStatement -> false | _ -> true
+      in
+      (* The variable declared in the condition is released at the start of
+         the else path and at the end of the then path. *)
+      let release_declaration () =
+        match test.node with
+        | CondDecl v -> self#local_delete (var_index v)
+        | _ -> ()
       in
       self#compile_condition test;
       let else_addr =
         if is_v12 then (
           let then_addr = current_address + 2 in
           self#write_instruction1 IFNZ 0;
+          release_declaration ();
           let else_addr = current_address + 2 in
           self#write_instruction1 JUMP 0;
           self#write_address_at then_addr current_address;
@@ -1742,6 +2049,7 @@ class jaf_compiler ctx debug_info =
           else_addr
       in
       self#compile_statement con;
+      release_declaration ();
       if has_else then (
         let end_addr = current_address + 2 in
         self#write_instruction1 JUMP 0;
@@ -1833,10 +2141,13 @@ class jaf_compiler ctx debug_info =
                (Assign (EqAssign, lhs, rhs)))
         in
         let default value = make_expr ~ty:v.type_spec.ty value in
-        match v.type_spec.ty with
-        | _ when v.is_interface_decl ->
-            not_yet_supported "interface" (ASTVariable v)
-        | Struct (_, s) -> (
+        match (self#slot_type lhs, v.type_spec.ty) with
+        | IFace _, _ ->
+            self#local_ref i;
+            self#compile_interface_assign ~is_init:true
+              (Option.value v.initval ~default:(default Null));
+            self#release_temporaries
+        | _, Struct (_, s) -> (
             match v.initval with
             | None -> self#local_create i s
             | Some rhs when is_v12 && in_auto_accessor ->
@@ -1871,7 +2182,7 @@ class jaf_compiler ctx debug_info =
             | Some rhs ->
                 self#local_create i s;
                 assign rhs)
-        | Array t -> (
+        | _, Array t -> (
             match (v.initval, v.array_dim) with
             | Some { node = ArrayLiteral es; ty; _ }, _ ->
                 (* AIN v12 makes the array in the variable. *)
@@ -1892,13 +2203,12 @@ class jaf_compiler ctx debug_info =
                   self#write_instruction1 PUSH (-1)
                 done;
                 self#compile_array_call "Alloc" t)
-        | Ref _ as t ->
+        | _, (Ref _ as t) ->
             self#local_ref i;
             self#compile_reference_assign ~is_init:true t
               (Option.value v.initval ~default:(default Null));
             self#release_temporaries
-        | IFace _ -> not_yet_supported "interface" (ASTVariable v)
-        | Delegate _ -> (
+        | _, Delegate _ -> (
             match v.initval with
             | Some rhs -> assign rhs
             | None ->
@@ -1909,7 +2219,7 @@ class jaf_compiler ctx debug_info =
                   self#write_instruction0 DG_ASSIGN;
                   self#write_instruction0 DELETE)
                 else self#write_instruction0 DG_CLEAR)
-        | t ->
+        | _, t ->
             assign
               (match (v.initval, t) with
               | Some rhs, _ -> rhs
@@ -1934,6 +2244,31 @@ class jaf_compiler ctx debug_info =
       | t when is_scalar t -> self#write_instruction1 PUSH 0
       | _ -> self#write_instruction1 PUSH (-1)
 
+    (* The initializer of a class that implements interfaces makes the member
+       <vtable>, the array of the methods that implement them. *)
+    method private compile_vtable (f : fundecl) =
+      match f.class_name with
+      | Some name when String.equal f.name "0" || String.equal f.name "2" ->
+          let s = Hashtbl.find_exn ctx.structs name in
+          if not (List.is_empty s.interfaces) then (
+            self#write_instruction0 PUSHSTRUCTPAGE;
+            self#write_instruction1 PUSH 0;
+            self#write_instruction0 REF;
+            self#write_instruction0 DUP;
+            self#write_instruction1 PUSH (List.length s.vtable);
+            for _ = 1 to 3 do
+              self#write_instruction1 PUSH (-1)
+            done;
+            self#compile_array_call "Alloc" Int;
+            List.iteri s.vtable ~f:(fun i m ->
+                self#write_instruction0 DUP;
+                self#write_instruction1 PUSH i;
+                self#write_instruction1 PUSH (fun_index (entry_fundecl m));
+                self#write_instruction0 ASSIGN;
+                self#write_instruction0 POP);
+            self#write_instruction0 POP)
+      | _ -> ()
+
     (** Emits a function. *)
     method compile_function (f : fundecl) =
       let is_null = String.equal (mangled_name f) "NULL" in
@@ -1946,6 +2281,7 @@ class jaf_compiler ctx debug_info =
       self#write_function f ~endfunc ~body:(fun () ->
           let body = Option.value_exn f.body in
           if not is_v12 then self#compile_lambdas (lambdas_of_body body);
+          self#compile_vtable f;
           self#compile_block body;
           if not (f.is_label || is_null) then (
             self#compile_default_return f;
@@ -1969,6 +2305,114 @@ class jaf_compiler ctx debug_info =
           scopes <- enclosing_scopes;
           self#write_address_at jump_addr current_address)
 
+    (* The functions that the compiler generates for the enum [e]. Each
+       function compares its argument with the values of the enum in the
+       order of declaration. *)
+    method private compile_enum_functions (e : jaf_enum) =
+      let argument () =
+        self#local_ref 0;
+        self#write_instruction0 REF
+      in
+      (* For each value that [test] finds equal to the argument on the
+         stack, [found] leaves the return value of the function. *)
+      let each_value ~test ~found =
+        List.iter e.values ~f:(fun (name, n) ->
+            self#write_instruction0 DUP;
+            test name n;
+            let next_addr = current_address + 2 in
+            self#write_instruction1 IFZ 0;
+            found name n;
+            self#write_instruction0 RETURN;
+            self#write_address_at next_addr current_address)
+      in
+      let equal_value _ n =
+        self#write_instruction1 PUSH n;
+        self#write_instruction0 EQUALE
+      in
+      let equal_name name _ =
+        self#write_instruction0 A_REF;
+        self#write_instruction1 S_PUSH (self#add_string name);
+        self#write_instruction0 S_EQUALE
+      in
+      let return_value f =
+        self#write_instruction0 POP;
+        f ();
+        self#write_instruction0 RETURN
+      in
+      let no_value () =
+        self#write_instruction1 PUSH (-1);
+        self#write_instruction1 PUSH (-1)
+      in
+      let get_list (f : fundecl) =
+        (* The variable "result" holds the array. *)
+        let a_f = Ain.get_function_by_index ctx.ain (fun_index f) in
+        Ain.write_function ctx.ain
+          {
+            a_f with
+            vars =
+              a_f.vars
+              @ [
+                  Ain.Variable.make ~index:(List.length a_f.vars) "result"
+                    (jaf_to_ain_type f.return.ty);
+                ];
+          };
+        self#local_ref 0;
+        self#write_instruction0 REF;
+        self#write_instruction0 DUP;
+        self#write_instruction1 PUSH (List.length e.values);
+        for _ = 1 to 3 do
+          self#write_instruction1 PUSH (-1)
+        done;
+        self#compile_array_call "Alloc" (EnumType (e.name, e.index));
+        List.iteri e.values ~f:(fun i (_, n) ->
+            self#write_instruction0 DUP;
+            self#write_instruction1 PUSH i;
+            self#write_instruction1 PUSH n;
+            self#write_instruction0 ASSIGN;
+            self#write_instruction0 POP);
+        self#write_instruction0 DUP;
+        self#write_instruction0 SP_INC;
+        self#write_instruction0 RETURN
+      in
+      List.iter e.functions ~f:(fun f ->
+          let body () =
+            match
+              ( String.chop_prefix f.name ~prefix:e.name,
+                List.map f.params ~f:(fun v -> v.type_spec.ty) )
+            with
+            | Some "@String", _ ->
+                argument ();
+                each_value ~test:equal_value ~found:(fun name _ ->
+                    self#write_instruction0 POP;
+                    self#write_instruction1 S_PUSH (self#add_string name));
+                return_value (fun () ->
+                    self#write_instruction1 S_PUSH (self#add_string ""))
+            | Some "::Parse", [ String ] ->
+                argument ();
+                each_value ~test:equal_name ~found:(fun _ n ->
+                    self#write_instruction0 POP;
+                    self#write_instruction1 PUSH n;
+                    self#write_instruction1 PUSH 0);
+                return_value no_value
+            | Some "::Parse", _ ->
+                argument ();
+                each_value ~test:equal_value ~found:(fun _ _ ->
+                    self#write_instruction1 PUSH 0);
+                return_value no_value
+            | Some "::GetList", _ -> get_list f
+            | Some "::IsExist", _ ->
+                argument ();
+                each_value ~test:equal_value ~found:(fun _ _ ->
+                    self#write_instruction0 POP;
+                    self#write_instruction1 PUSH 1);
+                return_value (fun () -> self#write_instruction1 PUSH 0)
+            | Some "::Numof", _ ->
+                self#write_instruction1 PUSH (List.length e.values);
+                self#write_instruction0 RETURN
+            | _ -> compiler_bug ("unknown function of an enum: " ^ f.name) None
+          in
+          self#write_function f ~endfunc:true ~body)
+
     method private compile_accessor (a : accessor) =
       if Option.is_some a.func.body then (
         in_auto_accessor <- a.is_auto;
@@ -1988,7 +2432,10 @@ class jaf_compiler ctx debug_info =
         | Global _ | GlobalGroup _ | FuncTypeDef _ | DelegateDef _
         | InterfaceDef _ ->
             ()
-        | Enum _ as d -> not_yet_supported "enum" (ASTDeclaration d)
+        | Enum { name = Some name; _ } ->
+            self#compile_enum_functions (Hashtbl.find_exn ctx.enums name)
+        | Enum { name = None; _ } as d ->
+            compiler_bug "anonymous enum" (Some (ASTDeclaration d))
       in
       List.iter decls ~f:compile_decl;
       if eof then self#write_eof jaf_name;

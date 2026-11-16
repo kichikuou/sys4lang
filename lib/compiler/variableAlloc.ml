@@ -353,7 +353,10 @@ class variable_alloc_visitor ctx =
             | ( Some
                   ({
                      node =
-                       ( Ident _
+                       ( Ident
+                           ( _,
+                             ( LocalVariable _ | GlobalVariable _
+                             | CapturedVariable _ ) )
                        | Member (_, _, ClassVariable _)
                        | Subscript _ | Null | DummyRef _ );
                      _;
@@ -475,11 +478,15 @@ class variable_alloc_visitor ctx =
     (* The default value [b] of "a ?? b". Every path leaves a borrowed value
        if [a] is borrowed, so a new object of [b] is held. If [a] is the
        location of a scalar, the value of [b] is held in a variable of the
-       type of [a] to make its location. *)
+       type of [a] to make its location. "o ?? NULL" of an option is the
+       location of a variable that holds the value of [o]. *)
     method private hold_default (a : expression) (b : expression) =
       let is_location (e : expression) =
         match e.node with
-        | DummyRef (v, _) | NullCond (_, { node = DummyRef (v, _); _ }) ->
+        | DummyRef (v, _)
+        | NullCond
+            (_, { node = DummyRef (v, _) | Member (_, _, ClassVariable v); _ })
+          ->
             is_ref_scalar v.type_spec.ty
         | _ -> false
       in
@@ -487,10 +494,15 @@ class variable_alloc_visitor ctx =
         | Ref t | Option t -> value_type t
         | t -> t
       in
-      if is_location a && is_scalar b.ty then
-        let v = self#add_temporary "<dummy : 右辺値参照化用>" (value_type a.ty) in
-        b.node <- DummyRef (v, clone_expr b)
-      else if Ownership.is_borrowed a then self#hold_object ReferenceArgument b
+      match (a, b.ty) with
+      | { node = Call _; ty = Option t; _ }, Ref _ ->
+          self#hold (temporary_description ReferenceArgument) t a
+      | _ ->
+          if is_location a && is_scalar b.ty then
+            let v = self#add_temporary "<dummy : 右辺値参照化用>" (value_type a.ty) in
+            b.node <- DummyRef (v, clone_expr b)
+          else if Ownership.is_borrowed a then
+            self#hold_object ReferenceArgument b
 
     (* The object of a property that an assignment calls an accessor of. *)
     method private visit_property_object (obj : expression) =

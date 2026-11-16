@@ -662,7 +662,7 @@ class jaf_compiler ctx debug_info =
           self#write_instruction0 PUSHSTRUCTPAGE;
           self#write_instruction1 PUSH (fun_index f)
       | NullCond _ | ChainRoot | NullCoalesce _ | ArrayLiteral _ | Generic _
-      | CondDecl _ ->
+      | CondDecl _ | ToInterface _ ->
           self#unsupported_syntax (ASTExpression expr)
 
     method compile_expr_and_pop (expr : expression) =

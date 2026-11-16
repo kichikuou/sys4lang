@@ -3596,3 +3596,705 @@ let%expect_test "null-conditional assignments" =
     534: POP
     536: RETURN
     |}]
+
+let interface_hlls =
+  [
+    ( "Array.hll",
+      "void Free(ref array<hll_param> self);\n\
+       void Alloc(ref array<hll_param> self, int n1, int n2, int n3, int n4);\n\
+       int Numof(ref array<hll_param> self);" );
+  ]
+
+let%expect_test "interface conversions and casts" =
+  compile_test ~ain_version:(12, 0) ~hlls:interface_hlls
+    ~print:(fun ain ->
+      print_function "C@0" ain;
+      print_function "F" ain)
+    {|
+    interface I { int M(); };
+    interface J { int P { get; set; } };
+    class C implements I, J {
+    public:
+      int M() { return 1; }
+      int P { get; set; }
+    };
+    void F(ref C c, I i) {
+      J j = c;
+      j <- J(c);
+      j <- J(i);
+      interface d = C(i);
+      d.M();
+      ref C e = C(i);
+      i.M();
+      j.P += 2;
+    }
+  |};
+  [%expect
+    {|
+    454: FUNC C@0
+    460: PUSHSTRUCTPAGE
+    462: PUSH 0
+    468: REF
+    470: DUP
+    472: PUSH 3
+    478: PUSH -1
+    484: PUSH -1
+    490: PUSH -1
+    496: CALLHLL library(0), library_function(1), 10
+    510: DUP
+    512: PUSH 0
+    518: PUSH 4
+    524: ASSIGN
+    526: POP
+    528: DUP
+    530: PUSH 1
+    536: PUSH 5
+    542: ASSIGN
+    544: POP
+    546: DUP
+    548: PUSH 2
+    554: PUSH 6
+    560: ASSIGN
+    562: POP
+    564: POP
+    566: RETURN
+    078: FUNC F
+    084: PUSHLOCALPAGE
+    086: PUSH 3
+    092: DUP2
+    094: REF
+    096: DELETE
+    098: PUSHLOCALPAGE
+    100: PUSH 0
+    106: REF
+    108: PUSH 1
+    114: R_ASSIGN
+    116: POP
+    118: SP_INC
+    120: PUSHLOCALPAGE
+    122: PUSH 3
+    128: DUP2
+    130: REF
+    132: PUSHLOCALPAGE
+    134: PUSH 0
+    140: REF
+    142: X_ICAST struct(1)
+    148: POP
+    150: DUP_X2
+    152: POP
+    154: DUP_X2
+    156: POP
+    158: DELETE
+    160: R_ASSIGN
+    162: POP
+    164: SP_INC
+    166: PUSHLOCALPAGE
+    168: PUSH 3
+    174: DUP2
+    176: REF
+    178: PUSHLOCALPAGE
+    180: PUSH 1
+    186: REF
+    188: X_ICAST struct(1)
+    194: POP
+    196: DUP_X2
+    198: POP
+    200: DUP_X2
+    202: POP
+    204: DELETE
+    206: R_ASSIGN
+    208: POP
+    210: SP_INC
+    212: PUSHLOCALPAGE
+    214: PUSH 5
+    220: DUP2
+    222: REF
+    224: DELETE
+    226: PUSHLOCALPAGE
+    228: PUSH 1
+    234: REF
+    236: X_ICAST struct(2)
+    242: POP
+    244: R_ASSIGN
+    246: POP
+    248: SP_INC
+    250: PUSHLOCALPAGE
+    252: PUSH 5
+    258: REFREF
+    260: POP
+    262: PUSH 4
+    268: CALLMETHOD 0
+    274: POP
+    276: PUSHLOCALPAGE
+    278: PUSH 7
+    284: DUP2
+    286: REF
+    288: DELETE
+    290: PUSHLOCALPAGE
+    292: PUSH 1
+    298: REF
+    300: X_ICAST struct(2)
+    306: POP
+    308: POP
+    310: ASSIGN
+    312: SP_INC
+    314: PUSHLOCALPAGE
+    316: PUSH 1
+    322: REFREF
+    324: DUP_U2
+    326: PUSH 0
+    332: REF
+    334: SWAP
+    336: PUSH 0
+    342: ADD
+    344: REF
+    346: CALLMETHOD 0
+    352: POP
+    354: PUSHLOCALPAGE
+    356: PUSH 3
+    362: REFREF
+    364: DUP2
+    366: DUP_U2
+    368: PUSH 0
+    374: REF
+    376: SWAP
+    378: PUSH 1
+    384: ADD
+    386: REF
+    388: DUP_X2
+    390: POP
+    392: SWAP
+    394: DUP_U2
+    396: PUSH 0
+    402: REF
+    404: SWAP
+    406: PUSH 0
+    412: ADD
+    414: REF
+    416: CALLMETHOD 0
+    422: PUSH 2
+    428: ADD
+    430: DUP_X2
+    432: CALLMETHOD 1
+    438: POP
+    440: RETURN
+    442: ENDFUNC F
+    |}]
+
+let%expect_test "?. chains of interfaces" =
+  compile_test ~ain_version:(12, 0) ~hlls:interface_hlls
+    ~print:(print_function "F")
+    {|
+    interface I { int M(); };
+    class C implements I {
+    public:
+      int M() { return 1; }
+      I Self() { return this; }
+      I Item { get; set; }
+      array<I> items;
+    };
+    void F(ref C c, I i) {
+      i?.M();
+      c.items[0]?.M();
+      C(i)?.M();
+      c.Self()?.M();
+      bool b = c?.Item === NULL;
+    }
+  |};
+  [%expect
+    {|
+    130: FUNC F
+    136: PUSHLOCALPAGE
+    138: PUSH 1
+    144: DUP2
+    146: REF
+    148: PUSH -1
+    154: EQUALE
+    156: IFNZ 204
+    162: REFREF
+    164: DUP_U2
+    166: PUSH 0
+    172: REF
+    174: SWAP
+    176: PUSH 0
+    182: ADD
+    184: REF
+    186: CALLMETHOD 0
+    192: PUSH 0
+    198: JUMP 220
+    204: POP
+    206: POP
+    208: PUSH -1
+    214: PUSH -1
+    220: POP
+    222: POP
+    224: PUSHLOCALPAGE
+    226: PUSH 0
+    232: REF
+    234: PUSH 3
+    240: REF
+    242: PUSH 0
+    248: PUSH 2
+    254: MUL
+    256: DUP2
+    258: REF
+    260: PUSH -1
+    266: EQUALE
+    268: IFNZ 316
+    274: REFREF
+    276: DUP_U2
+    278: PUSH 0
+    284: REF
+    286: SWAP
+    288: PUSH 0
+    294: ADD
+    296: REF
+    298: CALLMETHOD 0
+    304: PUSH 0
+    310: JUMP 332
+    316: POP
+    318: POP
+    320: PUSH -1
+    326: PUSH -1
+    332: POP
+    334: POP
+    336: PUSHLOCALPAGE
+    338: PUSH 1
+    344: REF
+    346: X_ICAST struct(1)
+    352: PUSH -1
+    358: EQUALE
+    360: IFNZ 392
+    366: POP
+    368: PUSH 2
+    374: CALLMETHOD 0
+    380: PUSH 0
+    386: JUMP 408
+    392: POP
+    394: POP
+    396: PUSH -1
+    402: PUSH -1
+    408: POP
+    410: POP
+    412: PUSHLOCALPAGE
+    414: PUSH 0
+    420: REF
+    422: PUSH 3
+    428: CALLMETHOD 0
+    434: PUSHLOCALPAGE
+    436: PUSH 3
+    442: REF
+    444: DELETE
+    446: PUSHLOCALPAGE
+    448: DUP_X2
+    450: POP
+    452: PUSH 3
+    458: DUP_X2
+    460: POP
+    462: R_ASSIGN
+    464: DUP_U2
+    466: PUSH -1
+    472: EQUALE
+    474: IFNZ 520
+    480: DUP_U2
+    482: PUSH 0
+    488: REF
+    490: SWAP
+    492: PUSH 0
+    498: ADD
+    500: REF
+    502: CALLMETHOD 0
+    508: PUSH 0
+    514: JUMP 536
+    520: POP
+    522: POP
+    524: PUSH -1
+    530: PUSH -1
+    536: PUSHLOCALPAGE
+    538: PUSH 3
+    544: DUP2
+    546: REF
+    548: DELETE
+    550: PUSH -1
+    556: ASSIGN
+    558: POP
+    560: POP
+    562: POP
+    564: PUSHLOCALPAGE
+    566: PUSH 5
+    572: PUSHLOCALPAGE
+    574: PUSH 0
+    580: DUP2
+    582: REF
+    584: PUSH -1
+    590: EQUALE
+    592: IFNZ 618
+    598: REF
+    600: PUSH 0
+    606: PUSH 0
+    612: JUMP 640
+    618: POP
+    620: POP
+    622: PUSH -1
+    628: PUSH -1
+    634: PUSH -1
+    640: PUSH -1
+    646: EQUALE
+    648: IFNZ 704
+    654: POP
+    656: PUSH 4
+    662: CALLMETHOD 0
+    668: PUSHLOCALPAGE
+    670: PUSH 6
+    676: REF
+    678: DELETE
+    680: PUSHLOCALPAGE
+    682: DUP_X2
+    684: POP
+    686: PUSH 6
+    692: DUP_X2
+    694: POP
+    696: R_ASSIGN
+    698: JUMP 720
+    704: POP
+    706: POP
+    708: PUSH -1
+    714: PUSH 0
+    720: POP
+    722: PUSH -1
+    728: EQUALE
+    730: ITOB
+    732: ASSIGN
+    734: PUSHLOCALPAGE
+    736: PUSH 6
+    742: DUP2
+    744: REF
+    746: DELETE
+    748: PUSH -1
+    754: ASSIGN
+    756: POP
+    758: POP
+    760: RETURN
+    762: ENDFUNC F
+    |}]
+
+let%expect_test "functions of an enum" =
+  compile_test ~ain_version:(12, 0)
+    ~hlls:
+      [
+        ( "Array.hll",
+          "void Alloc(ref array<hll_param> self, int n1, int n2, int n3, int \
+           n4);" );
+      ]
+    ~print:(fun ain ->
+      List.iter
+        [ "E@String"; "E::Parse"; "E::GetList"; "E::IsExist"; "E::Numof"; "F" ]
+        ~f:(fun name -> print_function name ain))
+    {|
+    enum E { A, B = 5 };
+    void F(string s) {
+      E e = E::Parse(s) ?? E::B;
+      bool b = E::Parse(1) === NULL;
+    }
+  |};
+  [%expect
+    {|
+    170: FUNC E@String
+    176: PUSHLOCALPAGE
+    178: PUSH 0
+    184: REF
+    186: DUP
+    188: PUSH 0
+    194: EQUALE
+    196: IFZ 212
+    202: POP
+    204: S_PUSH "A"
+    210: RETURN
+    212: DUP
+    214: PUSH 5
+    220: EQUALE
+    222: IFZ 238
+    228: POP
+    230: S_PUSH "B"
+    236: RETURN
+    238: POP
+    240: S_PUSH ""
+    246: RETURN
+    248: ENDFUNC E@String
+    254: FUNC E::Parse
+    260: PUSHLOCALPAGE
+    262: PUSH 0
+    268: REF
+    270: DUP
+    272: A_REF
+    274: S_PUSH "A"
+    280: S_EQUALE
+    282: IFZ 304
+    288: POP
+    290: PUSH 0
+    296: PUSH 0
+    302: RETURN
+    304: DUP
+    306: A_REF
+    308: S_PUSH "B"
+    314: S_EQUALE
+    316: IFZ 338
+    322: POP
+    324: PUSH 5
+    330: PUSH 0
+    336: RETURN
+    338: POP
+    340: PUSH -1
+    346: PUSH -1
+    352: RETURN
+    354: ENDFUNC E::Parse
+    360: FUNC E::Parse
+    366: PUSHLOCALPAGE
+    368: PUSH 0
+    374: REF
+    376: DUP
+    378: PUSH 0
+    384: EQUALE
+    386: IFZ 400
+    392: PUSH 0
+    398: RETURN
+    400: DUP
+    402: PUSH 5
+    408: EQUALE
+    410: IFZ 424
+    416: PUSH 0
+    422: RETURN
+    424: POP
+    426: PUSH -1
+    432: PUSH -1
+    438: RETURN
+    440: ENDFUNC E::Parse
+    446: FUNC E::GetList
+    452: PUSHLOCALPAGE
+    454: PUSH 0
+    460: REF
+    462: DUP
+    464: PUSH 2
+    470: PUSH -1
+    476: PUSH -1
+    482: PUSH -1
+    488: CALLHLL library(0), library_function(0), 92
+    502: DUP
+    504: PUSH 0
+    510: PUSH 0
+    516: ASSIGN
+    518: POP
+    520: DUP
+    522: PUSH 1
+    528: PUSH 5
+    534: ASSIGN
+    536: POP
+    538: DUP
+    540: SP_INC
+    542: RETURN
+    544: ENDFUNC E::GetList
+    550: FUNC E::IsExist
+    556: PUSHLOCALPAGE
+    558: PUSH 0
+    564: REF
+    566: DUP
+    568: PUSH 0
+    574: EQUALE
+    576: IFZ 592
+    582: POP
+    584: PUSH 1
+    590: RETURN
+    592: DUP
+    594: PUSH 5
+    600: EQUALE
+    602: IFZ 618
+    608: POP
+    610: PUSH 1
+    616: RETURN
+    618: POP
+    620: PUSH 0
+    626: RETURN
+    628: ENDFUNC E::IsExist
+    634: FUNC E::Numof
+    640: PUSH 2
+    646: RETURN
+    648: ENDFUNC E::Numof
+    000: FUNC F
+    006: PUSHLOCALPAGE
+    008: PUSH 1
+    014: PUSHLOCALPAGE
+    016: PUSH 0
+    022: REF
+    024: A_REF
+    026: CALLFUNC E::Parse
+    032: PUSH -1
+    038: EQUALE
+    040: IFZ 54
+    046: POP
+    048: PUSH 5
+    054: ASSIGN
+    056: POP
+    058: PUSHLOCALPAGE
+    060: PUSH 2
+    066: PUSH 1
+    072: CALLFUNC E::Parse
+    078: PUSH -1
+    084: EQUALE
+    086: IFNZ 122
+    092: PUSHLOCALPAGE
+    094: SWAP
+    096: PUSH 3
+    102: SWAP
+    104: ASSIGN
+    106: POP
+    108: PUSHLOCALPAGE
+    110: PUSH 3
+    116: JUMP 136
+    122: POP
+    124: PUSH -1
+    130: PUSH 0
+    136: PUSH -1
+    142: PUSH 0
+    148: R_EQUALE
+    150: ITOB
+    152: ASSIGN
+    154: POP
+    156: RETURN
+    158: ENDFUNC F
+    |}]
+
+let%expect_test "?. chains of members of references to scalars" =
+  compile_test ~ain_version:(12, 0) ~print:(print_function "F")
+    {|
+    class C { public: ref int rn; };
+    void F(ref C p) {
+      p?.rn;
+      int y = p?.rn ?? 3;
+      ref int r = p?.rn;
+    }
+  |};
+  [%expect
+    {|
+    000: FUNC F
+    006: PUSHLOCALPAGE
+    008: PUSH 0
+    014: DUP2
+    016: REF
+    018: PUSH -1
+    024: EQUALE
+    026: IFNZ 98
+    032: REF
+    034: PUSH 0
+    040: REFREF
+    042: DUP_U2
+    044: PUSH -1
+    050: EQUALE
+    052: IFNZ 70
+    058: PUSH 0
+    064: JUMP 92
+    070: POP
+    072: POP
+    074: PUSH -1
+    080: PUSH -1
+    086: PUSH -1
+    092: JUMP 120
+    098: POP
+    100: POP
+    102: PUSH -1
+    108: PUSH -1
+    114: PUSH -1
+    120: POP
+    122: POP
+    124: POP
+    126: PUSHLOCALPAGE
+    128: PUSH 1
+    134: PUSHLOCALPAGE
+    136: PUSH 0
+    142: DUP2
+    144: REF
+    146: PUSH -1
+    152: EQUALE
+    154: IFNZ 226
+    160: REF
+    162: PUSH 0
+    168: REFREF
+    170: DUP_U2
+    172: PUSH -1
+    178: EQUALE
+    180: IFNZ 198
+    186: PUSH 0
+    192: JUMP 220
+    198: POP
+    200: POP
+    202: PUSH -1
+    208: PUSH -1
+    214: PUSH -1
+    220: JUMP 248
+    226: POP
+    228: POP
+    230: PUSH -1
+    236: PUSH -1
+    242: PUSH -1
+    248: PUSH -1
+    254: EQUALE
+    256: IFZ 296
+    262: POP
+    264: POP
+    266: PUSH 3
+    272: PUSHLOCALPAGE
+    274: SWAP
+    276: PUSH 2
+    282: SWAP
+    284: ASSIGN
+    286: POP
+    288: PUSHLOCALPAGE
+    290: PUSH 2
+    296: REF
+    298: ASSIGN
+    300: POP
+    302: PUSHLOCALPAGE
+    304: PUSH 3
+    310: DUP2
+    312: REF
+    314: DELETE
+    316: PUSHLOCALPAGE
+    318: PUSH 0
+    324: DUP2
+    326: REF
+    328: PUSH -1
+    334: EQUALE
+    336: IFNZ 408
+    342: REF
+    344: PUSH 0
+    350: REFREF
+    352: DUP_U2
+    354: PUSH -1
+    360: EQUALE
+    362: IFNZ 380
+    368: PUSH 0
+    374: JUMP 402
+    380: POP
+    382: POP
+    384: PUSH -1
+    390: PUSH -1
+    396: PUSH -1
+    402: JUMP 430
+    408: POP
+    410: POP
+    412: PUSH -1
+    418: PUSH -1
+    424: PUSH -1
+    430: PUSH -1
+    436: EQUALE
+    438: IFNZ 450
+    444: JUMP 466
+    450: POP
+    452: POP
+    454: PUSH -1
+    460: PUSH 0
+    466: R_ASSIGN
+    468: POP
+    470: SP_INC
+    472: RETURN
+    474: ENDFUNC F
+    |}]
