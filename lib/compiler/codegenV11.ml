@@ -2346,13 +2346,14 @@ class jaf_compiler ctx debug_info =
       let get_list (f : fundecl) =
         (* The variable "result" holds the array. *)
         let a_f = Ain.get_function_by_index ctx.ain (fun_index f) in
+        let params = List.take a_f.vars a_f.nr_args in
         Ain.write_function ctx.ain
           {
             a_f with
             vars =
-              a_f.vars
+              params
               @ [
-                  Ain.Variable.make ~index:(List.length a_f.vars) "result"
+                  Ain.Variable.make ~index:(List.length params) "result"
                     (jaf_to_ain_type f.return.ty);
                 ];
           };
