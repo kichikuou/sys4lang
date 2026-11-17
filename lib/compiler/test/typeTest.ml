@@ -1041,6 +1041,41 @@ let%expect_test "invalid accessors" =
 
 let v12_test input = type_test ~ain_version:(12, 0) input
 
+let%expect_test "class cast is a reference" =
+  v12_test
+    {|
+      interface I { int Area(); };
+      class C implements I {
+      public:
+        int Area() { return 1; }
+        void m(I s, ref C r, C a);
+      };
+      void C::m(I s, ref C r, C a) {
+        C(s) === NULL;     // ok
+        C(s) === r;        // ok
+        C(s) === a;        // ok
+        r === C(s);        // ok
+        C(s) === s;        // error: referenced type mismatch
+        a === C(s);        // error: lhs is not a reference
+        ref C q = C(s);    // ok
+        int n = C(s).Area();           // ok
+        n = C(s)?.Area() ?? 0;         // ok
+        C b = C(s);        // error: a class variable cannot hold the object
+      }
+    |};
+  [%expect
+    {|
+    -:13:18-19: Type error: expected ref C; got I
+       13 |         C(s) === s;        // error: referenced type mismatch
+                             ^
+    -:14:9-10: Type error: expected ref C; got C
+       14 |         a === C(s);        // error: lhs is not a reference
+                    ^
+    -:18:11-19: A class variable cannot hold an interface value.
+       18 |         C b = C(s);        // error: a class variable cannot hold the object
+                      ^^^^^^^^
+    |}]
+
 let%expect_test "interface declarations" =
   v12_test
     {|

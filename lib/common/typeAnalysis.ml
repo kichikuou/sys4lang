@@ -167,7 +167,6 @@ class type_analyze_visitor ctx =
     method private check_chain_root (root : expression) =
       match root.ty with
       | Ref _ | IFace _ -> ()
-      | _ when is_class_cast root -> ()
       | _ ->
           compile_error "the object of ?. cannot be null" (ASTExpression root)
 
@@ -423,11 +422,6 @@ class type_analyze_visitor ctx =
               (* An interface value refers to an object. *)
               maybe_deref b;
               check a.ty b
-          | Struct _, Cast _, _ when is_class_cast a ->
-              (* The cast is NULL if the object is not of the class. *)
-              check_referenceable ctx b node;
-              maybe_deref b;
-              ref_type_check node a.ty b
           | _, (Ident _ | Member (_, _, ClassVariable _)), _ ->
               check_ref_assign ctx node a b
           | Ref t, _, _ ->
@@ -890,7 +884,6 @@ class type_analyze_visitor ctx =
       let node = ASTExpression expr in
       (match a.ty with
       | Ref _ | IFace _ | Option _ -> ()
-      | _ when is_class_cast a -> ()
       | _ ->
           compile_error "the left operand of ?? cannot be null"
             (ASTExpression a));
@@ -990,15 +983,19 @@ class type_analyze_visitor ctx =
           check_not_option e2;
           expr.ty <- e2.ty
       | Ternary (test, con, alt) -> self#type_ternary expr test con alt
-      | Cast (t, e) ->
+      | Cast (t, e) -> (
           maybe_deref ctx e;
-          (match (t, e.ty) with
-          | (Struct _ | IFace _), IFace _ ->
+          expr.ty <- t;
+          match (t, e.ty) with
+          | Struct _, IFace _ ->
+              (* The value is the object, or NULL if the object is not of the
+                 class. *)
+              expr.ty <- Ref t
+          | IFace _, IFace _ ->
               (* The value is NULL if the object is not of the type. *)
               ()
           | IFace (_, i), Struct (name, _) when implements ctx name i -> ()
-          | _ -> if not (type_castable t e.ty) then type_error t (Some e) node);
-          expr.ty <- t
+          | _ -> if not (type_castable t e.ty) then type_error t (Some e) node)
       | Subscript (obj, i) -> (
           maybe_deref ctx obj;
           type_check ctx node Int i;
