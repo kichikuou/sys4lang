@@ -32,3 +32,22 @@ void test() {
     float f = Twice(1.5);
     /*        ^v */
 }
+delegate void Done(int n);
+class Panel {
+public:
+    int n;
+    event Done Closed;
+    int Size { get; set; preset { n = newValue; } }
+    /*                                 ^v */
+    static int Make() { return 1; }
+    static T Zero<T>() { T x; return x; }
+    void Put<T>(T v) {}
+};
+void test2(ref Panel p, array<int> a) {
+    p.Closed += (int k) => void { p.n = k; };
+    /*^v                                ^v */
+    foreach (x : a) { p.n = x; }
+    /*                      ^v */
+    int m = p?.n ?? Panel::Make();
+    /*         ^v          ^v */
+}

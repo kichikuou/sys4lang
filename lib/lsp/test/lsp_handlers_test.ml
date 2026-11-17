@@ -252,6 +252,12 @@ let%expect_test "hover and definition of AIN v12 syntax" =
     27:14: int Id<int>(int x); / line 12
     29:20: string String(); / line 0
     31:14: float Twice(float x); / line 14
+    39:39: int / line 39
+    46:6: Done / line 38
+    46:40: int / line 46
+    48:28: int / line 48
+    50:15: int / line 37
+    50:27: int Make(); / line 41
     |}]
 
 let%expect_test "references of AIN v12 symbols" =

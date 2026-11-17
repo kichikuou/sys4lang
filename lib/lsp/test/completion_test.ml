@@ -809,6 +809,11 @@ let%expect_test "get_completion of AIN v12 members" =
   complete 31 "r";
   complete 31 "s";
   complete 31 "c";
+  let text =
+    String.substr_replace_first source ~pattern:"    int m"
+      ~with_:"\tp.\n    int m"
+  in
+  completion_at proj path text (Lsp.Types.Position.create ~line:50 ~character:3);
   [%expect
     {|
     Area [Method] int Area();
@@ -817,6 +822,10 @@ let%expect_test "get_completion of AIN v12 members" =
     w [Field] int
     Area [Method] int Area();
     String [Method] string String();
+    Closed [Other] Done
+    Put [Method]
+    Size [Other] int
+    n [Field] int
     |}]
 
 let%expect_test "get_signature_help of AIN v12 calls" =

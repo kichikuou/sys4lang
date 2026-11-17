@@ -275,7 +275,8 @@ let property_item (p : Jaf.property) =
     ()
 
 (* The members of the class or the interface [class_name]: its variables,
-   methods, properties, events, and method templates. *)
+   methods, properties, events, and method templates. Static methods are not
+   candidates, because a call of one is always qualified by the class name. *)
 let class_member_candidates (ctx : Jaf.context) ?(include_private = false)
     class_name =
   match Hashtbl.find ctx.structs class_name with
@@ -293,24 +294,19 @@ let class_member_candidates (ctx : Jaf.context) ?(include_private = false)
                   ();
               ]
           | MemberVariable _ -> []
-          | MemberMethod | MemberStaticMethod ->
-              let mangled =
-                match member with
-                | MemberStaticMethod ->
-                    Jaf.static_method_mangled_name class_name name
-                | _ -> Jaf.method_mangled_name class_name name
-              in
-              Jaf.find_functions ctx mangled
+          | MemberMethod ->
+              Jaf.find_functions ctx (Jaf.method_mangled_name class_name name)
               |> List.filter ~f:(fun (f : Jaf.fundecl) ->
                   include_private || not f.is_private)
               |> List.map ~f:(function_item ~kind:Method)
           | MemberProperty p when include_private || not p.is_private ->
               [ property_item p ]
-          | MemberProperty _ -> []
+          | MemberProperty _ | MemberStaticMethod -> []
           | MemberMethodTemplate key -> (
               match Hashtbl.find_multi ctx.templates.function_templates key with
               | e :: _
-                when include_private || not (Jaf.entry_fundecl e).is_private ->
+                when (include_private || not (Jaf.entry_fundecl e).is_private)
+                     && not (Jaf.entry_fundecl e).is_static ->
                   [ item ~label:name ~kind:Method () ]
               | _ -> []))
 
