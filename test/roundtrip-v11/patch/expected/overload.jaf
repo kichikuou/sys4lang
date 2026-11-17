@@ -1,0 +1,29 @@
+int Twice(int n)
+{
+	return n * 2;
+}
+
+string Twice(string s)
+{
+	return s + s;
+}
+
+void CPoint::Scale(int n)
+{
+	this.X *= n;
+	this.Y *= n;
+}
+
+void CPoint::Scale(float f)
+{
+	this.Name = "patched";
+}
+
+int OverloadTest()
+{
+	CPoint p;
+	p.Scale(2);
+	p.Scale(1.5);
+	return Twice(3) + Twice("a").Length();
+}
+

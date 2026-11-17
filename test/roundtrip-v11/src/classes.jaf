@@ -13,6 +13,8 @@ public:
 	void Link(ref CPoint Next);
 	void Move(int d);
 	void Each(ref array<int> Values);
+	void Scale(int n);
+	void Scale(float f);
 };
 
 class SPair {

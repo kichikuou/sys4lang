@@ -1,0 +1,15 @@
+int Twice(float f)
+{
+	return 2;
+}
+
+int CGauge::Total()
+{
+	this.Extra = Twice(1.5);
+	this.Done += (int n) => void {
+		g_Patched += n;
+	};
+	this.Done(this.Extra);
+	return this.Extra + this.Doubled + g_Patched;
+}
+

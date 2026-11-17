@@ -1120,3 +1120,224 @@ int main() { return 0; }
     _AINMINORVERSION 0 is lower than the base AIN version 6.10
     6.20
     |}]
+
+let print_overloads ain name =
+  Ain.function_iter ain ~f:(fun f ->
+      if String.equal f.name name then
+        printf "%d %s(%s): address=%d\n" f.index f.name
+          (vars_to_string ain (List.take f.vars f.nr_args))
+          f.address)
+
+let v11_src =
+  {|
+class C {
+public:
+    int Count { get; set; }
+    int Twice {
+        get { return this.Count * 2; }
+        set { this.Count = value / 2; }
+    }
+    void Add(int n);
+    void Add(int n, int m);
+};
+
+void C::Add(int n) { this.Count = this.Count + n; }
+void C::Add(int n, int m) { this.Add(n); this.Add(m); }
+
+int f(int x) { return x; }
+int f(string s) { return 0; }
+|}
+
+let%expect_test "ain v11 overloads" =
+  let ain = build ~version:(11, 0) [ ("base.jaf", v11_src) ] in
+  let nr_functions = Ain.nr_functions ain in
+  printf "code: %d\n" (Ain.code_size ain);
+  (* A function in a patch file replaces the overload with the same parameter
+     types. *)
+  patch ain
+    [ ("base.jaf", v11_src) ]
+    ~extras:[ ("fix.jaf", "int f(string s) { return 1; }") ]
+    ~quiet:true;
+  print_overloads ain "f";
+  (* A name selects all overloads. *)
+  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Add" ] ~quiet:true;
+  print_overloads ain "C@Add";
+  (* Other parameter types make a new overload. *)
+  patch ain
+    [ ("base.jaf", v11_src) ]
+    ~extras:[ ("fix.jaf", "int f(float x) { return 2; }") ]
+    ~quiet:true;
+  print_overloads ain "f";
+  printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
+  (* The return type must match. *)
+  patch ain
+    [ ("base.jaf", v11_src) ]
+    ~extras:[ ("fix.jaf", "bool f(int x) { return true; }") ];
+  [%expect
+    {|
+    code: 324
+    7 f(int x): address=252
+    8 f(string s): address=330
+    5 C@Add(int n): address=358
+    6 C@Add(int n, int m): address=410
+    7 f(int x): address=252
+    8 f(string s): address=330
+    9 f(float x): address=466
+    functions: 9 -> 10
+    fix.jaf:1:1-31: Signature of f does not match the base AIN
+        1 | bool f(int x) { return true; }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "ain v11 property accessors" =
+  let ain = build ~version:(11, 0) [ ("base.jaf", v11_src) ] in
+  printf "code: %d\n" (Ain.code_size ain);
+  (* A property name selects its accessors. *)
+  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Count" ] ~quiet:true;
+  print_overloads ain "C@Count::get";
+  print_overloads ain "C@Count::set";
+  (* An accessor is selected by its kind. *)
+  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Twice::get" ] ~quiet:true;
+  print_overloads ain "C@Twice::get";
+  print_overloads ain "C@Twice::set";
+  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Twice::add" ];
+  [%expect
+    {|
+    code: 324
+    1 C@Count::get(): address=330
+    2 C@Count::set(int value): address=356
+    3 C@Twice::get(): address=386
+    4 C@Twice::set(int value): address=100
+    Unknown patch target: C::Twice::add
+    |}]
+
+let%expect_test "ain v11 new properties and events" =
+  let src =
+    String.substr_replace_first v11_src ~pattern:"    void Add(int n);"
+      ~with_:
+        "    int Extra { get; set; }\n\
+        \    int Half { get { return this.Count / 2; } }\n\
+        \    event DG Done;\n\
+        \    void Add(int n);"
+    ^ "delegate void DG();"
+  in
+  let use =
+    ( "use.jaf",
+      "int g(ref C c) { c.Done += &h; return c.Extra + c.Half; }\nvoid h() {}"
+    )
+  in
+  let project = [ ("base.jaf", src); use ] in
+  let base () =
+    build ~version:(11, 0) [ ("base.jaf", v11_src ^ "delegate void DG();") ]
+  in
+  (* The backing fields of an auto-implemented property and of an event without
+     accessors are new members. *)
+  patch (base ()) project ~targets:[ "g" ];
+  (* New accessors must be selected. *)
+  patch (base ()) project ~targets:[ "C"; "g"; "h" ];
+  let ain = base () in
+  let nr_functions = Ain.nr_functions ain in
+  patch ain project
+    ~targets:[ "C"; "C::Extra"; "C::Half"; "g"; "h" ]
+    ~quiet:true;
+  print_struct ain "C";
+  printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
+  [%expect
+    {|
+    base.jaf:2:1-14:3: New members of C require selecting C
+        2 | class C {
+        3 | public:
+        4 |     int Count { get; set; }
+        5 |     int Twice {
+        6 |         get { return this.Count * 2; }
+        7 |         set { this.Count = value / 2; }
+        8 |     }
+        9 |     int Extra { get; set; }
+       10 |     int Half { get { return this.Count / 2; } }
+       11 |     event DG Done;
+       12 |     void Add(int n);
+       13 |     void Add(int n, int m);
+       14 | };
+    use.jaf:1:39-46: Undefined variable: C.Extra
+    C::Extra is declared in the project but is not in the base AIN. Select it to add it.
+        1 | int g(ref C c) { c.Done += &h; return c.Extra + c.Half; }
+                                                  ^^^^^^^
+    0 C: members=[int <Count>, int <Extra>, delegate<0> <Done>] constructor=- destructor=-
+    functions: 9 -> 14
+    |}]
+
+let%expect_test "ain v11 lambdas" =
+  let src =
+    {|
+delegate int D(int x);
+int f(int a) {
+    D d = (int x) => int { return x + a; };
+    return d(1);
+}
+|}
+  in
+  let ain = build ~version:(11, 0) [ ("base.jaf", src) ] in
+  let nr_functions = Ain.nr_functions ain in
+  patch ain [ ("base.jaf", src) ] ~targets:[ "f" ] ~quiet:true;
+  Ain.function_iter ain ~from:nr_functions ~f:(fun f ->
+      printf "%d %s: is_closure=%b\n" f.index f.name f.is_closure);
+  [%expect {| 3 <lambda : 2>: is_closure=true |}]
+
+let%expect_test "ain v11 unknown delegate types" =
+  let src =
+    {|
+delegate void D(int x);
+class C {
+public:
+    D d;
+};
+void f(D d) {}
+|}
+  in
+  let ain = build ~version:(11, 0) [ ("base.jaf", src) ] in
+  let project =
+    {|
+delegate void D(int x);
+class C {
+public:
+    unknown_delegate d;
+};
+void f(unknown_delegate d) {}
+|}
+  in
+  let nr_functions = Ain.nr_functions ain in
+  patch ain [ ("base.jaf", project) ] ~targets:[ "C"; "f" ] ~quiet:true;
+  printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
+  [%expect {| functions: 2 -> 2 |}]
+
+let%expect_test "ain v11 HLL overloads" =
+  let hll = {|
+int Abs(int x);
+float Abs(float x);
+|} in
+  let src = {|
+float g() { return Math.Abs(-1.5); }
+|} in
+  let ain = build ~version:(11, 0) [ ("Math.hll", hll); ("base.jaf", src) ] in
+  (* A function binds to the base function with the same types. *)
+  patch ain
+    [
+      ("Math.hll", "float Abs(float x);\nint Abs(int x);\n"); ("base.jaf", src);
+    ]
+    ~targets:[ "g" ];
+  patch ain
+    [ ("Math.hll", "int Abs(string x);\n"); ("base.jaf", src) ]
+    ~targets:[ "g" ];
+  [%expect
+    {|
+    060: FUNC g
+    066: F_PUSH -1.5
+    072: CALLHLL library(0), library_function(1), -1
+    086: RETURN
+    088: F_PUSH 0.
+    094: RETURN
+    096: ENDFUNC g
+    Math.hll:1:1-19: Signature of Math.Abs does not match the base AIN
+        1 | int Abs(string x);
+            ^^^^^^^^^^^^^^^^^^
+    |}]

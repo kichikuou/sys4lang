@@ -1,0 +1,52 @@
+class CPoint {
+public:
+	int X;
+	int Y;
+	string Name;
+	ref CPoint Next;
+
+	CPoint();
+	void Set(int X, int Y);
+	int Sum();
+	ref CPoint Self();
+	CPoint Copy();
+	void Link(ref CPoint Next);
+	void Move(int d);
+	void Each(ref array<int> Values);
+	void Scale(int n);
+	void Scale(float f);
+};
+
+class SPair {
+public:
+	int A;
+	float B;
+};
+
+class CGauge {
+public:
+	int Value { get; set; }
+	string Label { get; set; }
+	SPair Pair { get; set; }
+	ref CPoint Origin { get; set; }
+
+	int m_Half;
+
+	event DG_Notify Changed;
+	int Doubled {
+		get {
+			return this.m_Half * 3;
+		}
+		set {
+			this.m_Half = value / 3;
+		}
+	}
+	event DG_Notify Moved { add; remove; }
+	int Extra { get; set; }
+	event DG_Notify Done;
+
+	void Update(int n);
+	int Total();
+};
+
+delegate void DG_Notify (int);

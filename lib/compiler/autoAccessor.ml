@@ -99,15 +99,19 @@ let accessor_body (p : property) (field : variable) (a : accessor) =
   | Remove -> assign MinusAssign :: call_hook Post []
   | Preset | Postset | Post -> []
 
+(* Gives a body to the accessor [a] of [p] if it is auto-implemented. *)
+let generate_accessor (p : property) (a : accessor) =
+  match p.backing_field with
+  | Some field when a.is_auto && Option.is_none a.func.body ->
+      a.func.body <- Some (accessor_body p field a)
+  | _ -> ()
+
 (* Gives a body to each auto-implemented accessor of the classes in
    [decls]. *)
 let generate decls =
   List.iter decls ~f:(function
     | StructDef s ->
         List.iter s.decls ~f:(function
-          | Property ({ backing_field = Some field; _ } as p) ->
-              List.iter p.accessors ~f:(fun a ->
-                  if a.is_auto && Option.is_none a.func.body then
-                    a.func.body <- Some (accessor_body p field a))
+          | Property p -> List.iter p.accessors ~f:(generate_accessor p)
           | _ -> ())
     | _ -> ())

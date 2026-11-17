@@ -1,0 +1,47 @@
+class CGauge {
+public:
+	int Value { get; set; }
+	string Label { get; set; }
+	SPair Pair { get; set; }
+	ref CPoint Origin { get; set; }
+
+	int m_Half;
+
+	event DG_Notify Changed;
+	int Doubled {
+		get {
+			return this.m_Half * 3;
+		}
+		set {
+			this.m_Half = value / 3;
+		}
+	}
+	event DG_Notify Moved { add; remove; }
+	int Extra { get; set; }
+	event DG_Notify Done;
+
+	void Update(int n);
+	int Total();
+};
+
+void CPoint::Scale(float f)
+{
+	this.Name = "patched";
+}
+
+int Twice(float f)
+{
+	return 2;
+}
+
+int CGauge::Total()
+{
+	this.Extra = Twice(1.5);
+	this.Done += (int n) => void {
+		g_Patched += n;
+	};
+	this.Done(this.Extra);
+	return this.Extra + this.Doubled + g_Patched;
+}
+
+int g_Patched = 3;

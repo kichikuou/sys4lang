@@ -493,6 +493,60 @@ let register_declaration ctx decl =
    in the template table of the context. *)
 let register ctx decls = List.filter_map decls ~f:(register_declaration ctx)
 
+(* Identifies a function among declarations that are not registered: the class
+   that declares it, its name in the class, and, in AIN v11+, where the
+   functions of a name are overloads, the types of its parameters as the source
+   writes them. A method that is defined outside of its class has the key of
+   its declaration in the class. The name of an accessor is "P::get" and so
+   on. *)
+type function_key = {
+  class_name : string option;
+  name : string;
+  param_types : jaf_type list option;
+}
+
+(* Returns the function that gives the functions of a declaration in [decls]
+   with their keys, in the order of the declaration. The declarations must not
+   be registered. Templates are not functions. *)
+let function_keys ctx decls =
+  let classes =
+    Hash_set.of_list
+      (module String)
+      (List.filter_map decls ~f:(function
+        | StructDef s -> Some s.name
+        | InterfaceDef i -> Some i.name
+        | _ -> None))
+  in
+  let key class_name name (f : fundecl) =
+    let param_types =
+      if ctx.version >= 1100 then
+        Some (List.map f.params ~f:(fun p -> p.type_spec.ty))
+      else None
+    in
+    ({ class_name; name; param_types }, f)
+  in
+  let members class_name decls =
+    List.concat_map decls ~f:(function
+      | Constructor f | Destructor f -> [ key (Some class_name) f.name f ]
+      | Method f when List.is_empty f.type_params ->
+          [ key (Some class_name) f.name f ]
+      | Property p ->
+          List.map p.accessors ~f:(fun a ->
+              key (Some class_name) a.func.name a.func)
+      | Method _ | AccessSpecifier _ | MemberDecl _ -> [])
+  in
+  function
+  | Function f when is_template_function f -> []
+  | Function f -> (
+      match Util.parse_qualified_name f.name with
+      | Some c, name when Hash_set.mem classes c -> [ key (Some c) name f ]
+      | _ -> [ key None f.name f ])
+  | StructDef s when List.is_empty s.type_params -> members s.name s.decls
+  | InterfaceDef i -> members i.name i.decls
+  | StructDef _ | Global _ | GlobalGroup _ | FuncTypeDef _ | DelegateDef _
+  | Enum _ ->
+      []
+
 (* Unregistration removes what the registration of a declaration put in the
    tables. The numbers of types stay. The other declaration of a function stays
    in its entry. *)

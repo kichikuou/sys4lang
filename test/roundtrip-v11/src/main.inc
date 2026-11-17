@@ -8,4 +8,5 @@ Source = {
 	"array.jaf",
 	"property.jaf",
 	"chain.jaf",
+	"overload.jaf",
 }
