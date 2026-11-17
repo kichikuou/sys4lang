@@ -213,12 +213,15 @@ class index_visitor ctx (allocator : allocator) (base : table_sizes) =
       else name
 
     (* ain v1 scenario labels are not recorded in the FUNC table, and get no
-       index. *)
+       index. A function whose other record is visited first has its index. *)
     method! visit_fundecl decl =
       if decl.is_lambda then (
         decl.name <- self#next_lambda_name;
         decl.index <- Some (allocator#lambda_index (mangled_name decl)))
-      else if not (decl.is_label && Ain.version ctx.ain = 1) then
+      else if
+        Option.is_none decl.index
+        && not (decl.is_label && Ain.version ctx.ain = 1)
+      then
         set_function_index ctx decl
           (allocator#function_index decl (mangled_name decl));
       super#visit_fundecl decl
