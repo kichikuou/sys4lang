@@ -497,36 +497,37 @@ let%expect_test "RefAssign operator" =
     |};
   [%expect
     {|
-      -:18:9-10: Type error: expected ref int; got int
-         18 |         a <- ra;          // error: lhs is not a reference
-                      ^
-      -:19:9-13: Type error: expected ref int; got null
-         19 |         NULL <- ra;       // error: lhs can't be the NULL keyword
-                      ^^^^
-      -:22:15-22: Type error: expected ref int; got ref S
-         22 |         ra <- ref_S();    // error: referenced type mismatch
-                            ^^^^^^^
-      -:23:9-17: Not an lvalue: 3
-         23 |         ra <- 3;          // error: rhs is not a lvalue
-                      ^^^^^^^^
-      -:24:9-18: Type error: expected ref int; got ref int
-         24 |         ref_val() <- ra;  // error: lhs is not a variable
-                      ^^^^^^^^^
-      -:26:9-12: Type error: expected ref int; got int
-         26 |         s.f <- ra;        // error: lhs is not a reference
-                      ^^^
-      -:28:9-13: Type error: expected ref S; got S
-         28 |         this <- other;    // error: lhs is not a reference
-                      ^^^^
-      -:30:9-12: Type error: expected ref int; got int
-         30 |         g_i <- ra;        // error: lhs is not a reference
-                      ^^^
-      -:31:9-14: Type error: expected ref null; got int
-         31 |         false <- NULL;    // error: lhs is not a reference
-                      ^^^^^
-      -:32:9-18: Undefined variable: undefined
-         32 |         undefined <- ra;  // error: undefined is not defined
-                      ^^^^^^^^^ |}]
+    -:18:9-10: Type error: expected ref int; got int
+       18 |         a <- ra;          // error: lhs is not a reference
+                    ^
+    -:19:9-13: Type error: expected ref int; got null
+       19 |         NULL <- ra;       // error: lhs can't be the NULL keyword
+                    ^^^^
+    -:22:15-22: Type error: expected ref int; got ref S
+       22 |         ra <- ref_S();    // error: referenced type mismatch
+                          ^^^^^^^
+    -:23:9-17: Not an lvalue: 3
+       23 |         ra <- 3;          // error: rhs is not a lvalue
+                    ^^^^^^^^
+    -:24:9-18: Type error: expected ref int; got ref int
+       24 |         ref_val() <- ra;  // error: lhs is not a variable
+                    ^^^^^^^^^
+    -:26:9-12: Type error: expected ref int; got int
+       26 |         s.f <- ra;        // error: lhs is not a reference
+                    ^^^
+    -:28:9-23: Not an lvalue: this
+       28 |         this <- other;    // error: lhs is not a reference
+                    ^^^^^^^^^^^^^^
+    -:30:9-12: Type error: expected ref int; got int
+       30 |         g_i <- ra;        // error: lhs is not a reference
+                    ^^^
+    -:31:9-14: Type error: expected ref null; got int
+       31 |         false <- NULL;    // error: lhs is not a reference
+                    ^^^^^
+    -:32:9-18: Undefined variable: undefined
+       32 |         undefined <- ra;  // error: undefined is not defined
+                    ^^^^^^^^^
+    |}]
 
 let%expect_test "RefEqual operator" =
   type_test
@@ -558,7 +559,10 @@ let%expect_test "RefEqual operator" =
         s.rf === ra;       // ok
         s.f === ra;        // error: lhs is not a reference
         other === this;    // ok
-        this === other;    // error: lhs is not a reference
+        this === other;    // ok
+        this === NULL;     // ok
+        this === ra;       // error: referenced type mismatch
+        s === other;       // error: lhs is not a reference
         ref_S() === this;  // ok
         ref_S() === NULL;  // ok
         g_ri === ra;       // ok
@@ -569,36 +573,40 @@ let%expect_test "RefEqual operator" =
     |};
   [%expect
     {|
-      -:18:9-10: Type error: expected ref int; got int
-         18 |         a === ra;          // error: lhs is not a reference
-                      ^
-      -:19:9-20: Not an lvalue: NULL
-         19 |         NULL === ra;       // error: lhs can't be the NULL keyword
-                      ^^^^^^^^^^^
-      -:22:16-23: Type error: expected ref int; got ref S
-         22 |         ra === ref_S();    // error: referenced type mismatch
-                             ^^^^^^^
-      -:23:21-23: Type error: expected ref S; got ref int
-         23 |         ref_S() === ra;    // error: referenced type mismatch
-                                  ^^
-      -:24:9-17: Not an lvalue: 3
-         24 |         ra === 3;          // error: rhs is not a lvalue
-                      ^^^^^^^^
-      -:27:9-12: Type error: expected ref int; got int
-         27 |         s.f === ra;        // error: lhs is not a reference
-                      ^^^
-      -:29:9-23: Not an lvalue: this
-         29 |         this === other;    // error: lhs is not a reference
-                      ^^^^^^^^^^^^^^
-      -:33:9-12: Type error: expected ref int; got int
-         33 |         g_i === ra;        // error: lhs is not a reference
-                      ^^^
-      -:34:9-14: Type error: expected ref null; got int
-         34 |         false === NULL;    // error: lhs is not a reference
-                      ^^^^^
-      -:35:9-18: Undefined variable: undefined
-         35 |         undefined === ra;  // error: undefined is not defined
-                      ^^^^^^^^^ |}]
+    -:18:9-10: Type error: expected ref int; got int
+       18 |         a === ra;          // error: lhs is not a reference
+                    ^
+    -:19:9-20: Not an lvalue: NULL
+       19 |         NULL === ra;       // error: lhs can't be the NULL keyword
+                    ^^^^^^^^^^^
+    -:22:16-23: Type error: expected ref int; got ref S
+       22 |         ra === ref_S();    // error: referenced type mismatch
+                           ^^^^^^^
+    -:23:21-23: Type error: expected ref S; got ref int
+       23 |         ref_S() === ra;    // error: referenced type mismatch
+                                ^^
+    -:24:9-17: Not an lvalue: 3
+       24 |         ra === 3;          // error: rhs is not a lvalue
+                    ^^^^^^^^
+    -:27:9-12: Type error: expected ref int; got int
+       27 |         s.f === ra;        // error: lhs is not a reference
+                    ^^^
+    -:31:18-20: Type error: expected ref S; got ref int
+       31 |         this === ra;       // error: referenced type mismatch
+                             ^^
+    -:32:9-10: Type error: expected ref S; got S
+       32 |         s === other;       // error: lhs is not a reference
+                    ^
+    -:36:9-12: Type error: expected ref int; got int
+       36 |         g_i === ra;        // error: lhs is not a reference
+                    ^^^
+    -:37:9-14: Type error: expected ref null; got int
+       37 |         false === NULL;    // error: lhs is not a reference
+                    ^^^^^
+    -:38:9-18: Undefined variable: undefined
+       38 |         undefined === ra;  // error: undefined is not defined
+                    ^^^^^^^^^
+    |}]
 
 let%expect_test "implicit dereference" =
   type_test

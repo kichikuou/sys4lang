@@ -517,6 +517,80 @@ let%expect_test "assign this" =
       060: EOF
     |}]
 
+let%expect_test "this as a value and as a reference" =
+  compile_test
+    {|
+      struct S {
+        S copy();
+        bool same(ref S other);
+      };
+
+      S S::copy() {
+        return this;
+      }
+
+      bool S::same(ref S other) {
+        return this === other;
+      }
+    |};
+  [%expect
+    {|
+    000: FUNC S@copy
+    006: PUSHSTRUCTPAGE
+    008: SR_REF2 struct(0)
+    014: RETURN
+    016: PUSH -1
+    022: RETURN
+    024: FUNC S@same
+    030: PUSHSTRUCTPAGE
+    032: SH_LOCALREF other
+    038: EQUALE
+    040: ITOB
+    042: RETURN
+    044: PUSH 0
+    050: RETURN
+    052: EOF test.jaf
+    058: FUNC NULL
+    064: EOF
+    |}];
+  compile_test ~ain_version:(11, 0)
+    {|
+      struct S {
+        S copy();
+        bool same(ref S other);
+      };
+
+      S S::copy() {
+        return this;
+      }
+
+      bool S::same(ref S other) {
+        return this === other;
+      }
+    |};
+  [%expect
+    {|
+    000: FUNC S@copy
+    006: PUSHSTRUCTPAGE
+    008: A_REF
+    010: RETURN
+    012: PUSH -1
+    018: RETURN
+    020: FUNC S@same
+    026: PUSHSTRUCTPAGE
+    028: PUSHLOCALPAGE
+    030: PUSH 0
+    036: REF
+    038: EQUALE
+    040: ITOB
+    042: RETURN
+    044: PUSH 0
+    050: RETURN
+    052: EOF test.jaf
+    058: FUNC NULL
+    064: EOF
+    |}]
+
 let%expect_test "deref struct assign" =
   compile_test
     {|

@@ -639,7 +639,7 @@ class jaf_compiler ctx debug_info =
                 (Some (ASTExpression expr)))
       | This -> (
           match expr.ty with
-          | Struct (_, no) ->
+          | Struct (_, no) | Ref (Struct (_, no)) ->
               self#write_instruction0 PUSHSTRUCTPAGE;
               self#write_instruction1 SR_REF2 no
           | _ ->

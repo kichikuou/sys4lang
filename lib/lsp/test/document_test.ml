@@ -336,7 +336,7 @@ let%expect_test "RefAssign operator" =
     (17, 8) - (17, 16) Not an lvalue: 3
     (18, 8) - (18, 17) Type error: expected ref int; got ref int
     (20, 8) - (20, 11) Type error: expected ref int; got int
-    (22, 8) - (22, 12) Type error: expected ref S; got S
+    (22, 8) - (22, 22) Not an lvalue: this
     (24, 8) - (24, 11) Type error: expected ref int; got int
     (25, 8) - (25, 9) Type error: expected ref null; got int
     (26, 8) - (26, 17) Undefined variable: undefined
@@ -367,7 +367,7 @@ let%expect_test "RefEqual operator" =
         s.ri === ra;       // ok
         s.i === ra;        // error: lhs is not a reference
         other === this;    // ok
-        this === other;    // error: lhs is not a reference
+        this === other;    // ok
         ref_S() === this;  // ok
         ref_S() === NULL;  // ok
         g_ri === ra;       // ok
@@ -384,7 +384,6 @@ let%expect_test "RefEqual operator" =
     (17, 20) - (17, 22) Type error: expected ref S; got ref int
     (18, 8) - (18, 16) Not an lvalue: 3
     (21, 8) - (21, 11) Type error: expected ref int; got int
-    (23, 8) - (23, 22) Not an lvalue: this
     (27, 8) - (27, 11) Type error: expected ref int; got int
     (28, 8) - (28, 18) Not an lvalue: 3
     (29, 8) - (29, 17) Undefined variable: undefined

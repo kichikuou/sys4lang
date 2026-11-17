@@ -259,7 +259,7 @@ class type_analyze_visitor ctx =
           expr.ty <- TyFunction (ft_of_fundecl f)
       | ResolvedMember (s, m) ->
           let this =
-            make_expr ~ty:(Struct (s.name, s.index)) ~loc:expr.loc This
+            make_expr ~ty:(Ref (Struct (s.name, s.index))) ~loc:expr.loc This
           in
           self#set_member expr this name m
       | ResolvedLibrary l ->
@@ -428,14 +428,8 @@ class type_analyze_visitor ctx =
               check_referenceable ctx b node;
               maybe_deref b;
               ref_type_check node a.ty b
-          | Struct _, _, _ when ctx.version >= 1200 ->
-              (* The value of a class is a reference to the object in AIN
-                 v12. *)
-              maybe_deref b;
-              check a.ty b
           | _, (Ident _ | Member (_, _, ClassVariable _)), _ ->
               check_ref_assign ctx node a b
-          | _, This, _ -> not_an_lvalue_error a node
           | Ref t, _, _ ->
               check_referenceable ctx b node;
               ref_type_check node t b
@@ -1024,7 +1018,7 @@ class type_analyze_visitor ctx =
       | RvalueRef _ -> compiler_bug "RvalueRef in type checker" (Some node)
       | This -> (
           match self#env#current_class with
-          | Some ty -> expr.ty <- ty
+          | Some ty -> expr.ty <- Ref ty
           | None ->
               (* TODO: separate error type for this? *)
               undefined_variable_error "this" node)

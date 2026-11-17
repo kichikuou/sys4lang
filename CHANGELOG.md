@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Added support for ain v11 (Beat Valkyrie Ixseal) and v12 (Rance X).
+- Compiler: The type of `this` is now a reference to the class. `this === x` and `this !== x` are accepted.
 
 ## 0.10.0 - 2026-11-21
 - Compiler: Added `sys4c patch`, which compiles selected functions / types and appends them to an existing `.ain` file. See [docs/patch.md](docs/patch.md).

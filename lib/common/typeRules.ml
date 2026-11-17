@@ -72,7 +72,7 @@ let chain_type = function
    The value of a comma expression follows its right operand. *)
 let rec maybe_deref ctx (e : expression) =
   match e with
-  | { ty = Ref t; node = Ident _ | Member _ | ChainRoot; _ } -> e.ty <- t
+  | { ty = Ref t; node = Ident _ | Member _ | ChainRoot | This; _ } -> e.ty <- t
   | { ty = Ref t; node = Call _ | New _; _ } when ctx.version >= 1100 ->
       e.ty <- t
   | { ty = Ref ((Struct _ | Array _) as t); node = NullCond _; _ } -> e.ty <- t
@@ -509,6 +509,7 @@ let check_ref_assign ctx parent (lhs : expression) (rhs : expression) =
           compile_error ("No set accessor: " ^ p.name) parent;
         check_target lhs.ty
     | NullCond (_, body) -> check body
+    | This -> not_an_lvalue_error lhs parent
     | _ ->
         (* FIXME? this isn't really a _type_ error *)
         type_error (Ref rhs.ty) (Some lhs) parent
