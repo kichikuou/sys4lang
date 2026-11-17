@@ -1,0 +1,9 @@
+int Templates()
+{
+	CBox<int> b;
+	b.Set(Identity<int>(3));
+	CBox<string> s;
+	s.Set(Identity<string>("a"));
+	return b.Get();
+}
+

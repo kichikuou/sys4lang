@@ -103,6 +103,14 @@ public:
 	int Area();
 };
 
+class CBox<T> {
+public:
+	T Value;
+
+	void Set(T v);
+	T Get();
+};
+
 enum EColor {
 	Red = 0,
 	Green = 5,

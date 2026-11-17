@@ -496,56 +496,85 @@ let register ctx decls = List.filter_map decls ~f:(register_declaration ctx)
 (* Identifies a function among declarations that are not registered: the class
    that declares it, its name in the class, and, in AIN v11+, where the
    functions of a name are overloads, the types of its parameters as the source
-   writes them. A method that is defined outside of its class has the key of
-   its declaration in the class. The name of an accessor is "P::get" and so
-   on. *)
+   writes them. "ref I" is "I" if I is an interface. A method that is defined
+   outside of its class has the key of its declaration in the class. The name
+   of an accessor is "P::get" and so on.
+
+   A template function is a function template, a method template, or a method
+   of a class template. Its key has [is_template], and the types of its
+   parameters name the type parameters by their positions. *)
 type function_key = {
   class_name : string option;
   name : string;
   param_types : jaf_type list option;
+  is_template : bool;
 }
 
 (* Returns the function that gives the functions of a declaration in [decls]
    with their keys, in the order of the declaration. The declarations must not
-   be registered. Templates are not functions. *)
+   be registered. *)
 let function_keys ctx decls =
+  let classes, interfaces =
+    List.partition_map decls ~f:(function
+      | StructDef s -> First (Some s.name)
+      | InterfaceDef i -> Second i.name
+      | _ -> First None)
+  in
+  let interfaces = Hash_set.of_list (module String) interfaces in
   let classes =
     Hash_set.of_list
       (module String)
-      (List.filter_map decls ~f:(function
-        | StructDef s -> Some s.name
-        | InterfaceDef i -> Some i.name
-        | _ -> None))
+      (List.filter_opt classes @ Hash_set.to_list interfaces)
   in
-  let key class_name name (f : fundecl) =
+  let rec source_type = function
+    | Ref t -> (
+        match source_type t with
+        | Unresolved name as t when Hash_set.mem interfaces name -> t
+        | t -> Ref t)
+    | UnresolvedGeneric (name, args) ->
+        UnresolvedGeneric (name, List.map args ~f:source_type)
+    | Array t -> Array (source_type t)
+    | VarRef t -> VarRef (source_type t)
+    | Option t -> Option (source_type t)
+    | t -> t
+  in
+  let key ?(type_params = []) class_name name (f : fundecl) =
+    let positions =
+      List.mapi type_params ~f:(fun i p ->
+          (p, Unresolved (Printf.sprintf "<%d>" i)))
+    in
     let param_types =
       if ctx.version >= 1100 then
-        Some (List.map f.params ~f:(fun p -> p.type_spec.ty))
+        Some
+          (List.map f.params ~f:(fun p ->
+               source_type (Template.subst_type positions p.type_spec.ty)))
       else None
     in
-    ({ class_name; name; param_types }, f)
+    let is_template = not (List.is_empty type_params) in
+    ({ class_name; name; param_types; is_template }, f)
   in
-  let members class_name decls =
+  let members ~class_type_params class_name decls =
+    let key (f : fundecl) =
+      key ~type_params:(class_type_params @ f.type_params)
+    in
     List.concat_map decls ~f:(function
-      | Constructor f | Destructor f -> [ key (Some class_name) f.name f ]
-      | Method f when List.is_empty f.type_params ->
-          [ key (Some class_name) f.name f ]
+      | Constructor f | Destructor f | Method f ->
+          [ key f (Some class_name) f.name f ]
       | Property p ->
           List.map p.accessors ~f:(fun a ->
-              key (Some class_name) a.func.name a.func)
-      | Method _ | AccessSpecifier _ | MemberDecl _ -> [])
+              key a.func (Some class_name) a.func.name a.func)
+      | AccessSpecifier _ | MemberDecl _ -> [])
   in
   function
-  | Function f when is_template_function f -> []
   | Function f -> (
+      let type_params = f.class_type_params @ f.type_params in
       match Util.parse_qualified_name f.name with
-      | Some c, name when Hash_set.mem classes c -> [ key (Some c) name f ]
-      | _ -> [ key None f.name f ])
-  | StructDef s when List.is_empty s.type_params -> members s.name s.decls
-  | InterfaceDef i -> members i.name i.decls
-  | StructDef _ | Global _ | GlobalGroup _ | FuncTypeDef _ | DelegateDef _
-  | Enum _ ->
-      []
+      | Some c, name when Hash_set.mem classes c ->
+          [ key ~type_params (Some c) name f ]
+      | _ -> [ key ~type_params None f.name f ])
+  | StructDef s -> members ~class_type_params:s.type_params s.name s.decls
+  | InterfaceDef i -> members ~class_type_params:[] i.name i.decls
+  | Global _ | GlobalGroup _ | FuncTypeDef _ | DelegateDef _ | Enum _ -> []
 
 (* Unregistration removes what the registration of a declaration put in the
    tables. The numbers of types stay. The other declaration of a function stays
@@ -785,6 +814,15 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
    must be registered. *)
 let rec resolve ctx decls =
   (new type_resolve_visitor ctx ~resolve:(resolve ctx))#visit_toplevel decls
+
+(* Makes the instance of the class template or the delegate template [name]
+   for the type arguments [args], as the source writes them, if it is not made
+   yet. *)
+let instantiate_type ctx name args location =
+  ignore
+    ((new type_resolve_visitor ctx ~resolve:(resolve ctx))#instance name args
+       { ty = Untyped; location }
+      : string)
 
 (* The class templates and the delegate templates that [decls] declare, and
    the class templates whose methods [decls] define. *)

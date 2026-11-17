@@ -1,0 +1,11 @@
+void CBox<T>::Set(T v)
+{
+	this.Value = v;
+}
+
+T CBox<T>::Get()
+{
+	T v = this.Value;
+	return v;
+}
+

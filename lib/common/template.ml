@@ -63,6 +63,51 @@ let rec type_name (t : jaf_type) =
 and instance_name name args =
   name ^ "<" ^ String.concat ~sep:", " (List.map args ~f:type_name) ^ ">"
 
+(* The name of a template and the type arguments of the name of an instance
+   that [instance_name] makes. Returns [None] if [name] is not the name of an
+   instance. *)
+let parse_instance_name name =
+  let tokens =
+    String.concat_map name ~f:(function
+      | ('<' | '>' | ',') as c -> Printf.sprintf " %c " c
+      | c -> String.of_char c)
+    |> String.split ~on:' '
+    |> List.filter ~f:(Fn.non String.is_empty)
+  in
+  let is_name token =
+    not (List.mem [ "<"; ">"; "," ] token ~equal:String.equal)
+  in
+  let rec parse_type = function
+    | "ref" :: rest ->
+        Option.map (parse_type rest) ~f:(fun (t, rest) -> (Ref t, rest))
+    | "array" :: "<" :: rest -> (
+        match parse_arguments rest with
+        | Some ([ t ], rest) -> Some (Array t, rest)
+        | _ -> None)
+    | name :: "<" :: rest ->
+        Option.map (parse_arguments rest) ~f:(fun (args, rest) ->
+            (UnresolvedGeneric (name, args), rest))
+    | "int" :: rest -> Some (Int, rest)
+    | "lint" :: rest -> Some (LongInt, rest)
+    | "float" :: rest -> Some (Float, rest)
+    | "bool" :: rest -> Some (Bool, rest)
+    | "string" :: rest -> Some (String, rest)
+    | name :: rest when is_name name -> Some (Unresolved name, rest)
+    | _ -> None
+  and parse_arguments tokens =
+    match parse_type tokens with
+    | Some (t, "," :: rest) ->
+        Option.map (parse_arguments rest) ~f:(fun (ts, rest) -> (t :: ts, rest))
+    | Some (t, ">" :: rest) -> Some ([ t ], rest)
+    | _ -> None
+  in
+  match tokens with
+  | template :: "<" :: rest when is_name template -> (
+      match parse_arguments rest with
+      | Some (args, []) -> Some (template, args)
+      | _ -> None)
+  | _ -> None
+
 let copy_type_spec s (ts : type_specifier) = { ts with ty = subst_type s ts.ty }
 
 let rec copy_expr s (e : expression) : expression =

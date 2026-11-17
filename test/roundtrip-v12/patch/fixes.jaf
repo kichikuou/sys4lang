@@ -1,0 +1,43 @@
+class CRect implements IShape, INamed {
+public:
+	int W;
+	int H;
+	IShape Next;
+	array<IShape> Shapes;
+
+	string Name { get; }
+	int Size { get; set; }
+	int D = 4;
+
+	int Area();
+	string Label();
+	IShape Self();
+	static int Twice(int n);
+};
+
+T CBox<T>::Get()
+{
+	T v = this.Value;
+	return v;
+}
+
+int CRect::Twice(int n)
+{
+	return n * 3;
+}
+
+int Templates()
+{
+	CBox<int> b;
+	b.Set(Identity<int>(3));
+	CBox<float> f;
+	f.Set(1.5);
+	return b.Get() + int(f.Get());
+}
+
+enum EColor {
+	Red = 0,
+	Green = 5,
+	Blue = 6,
+	White = 7
+};

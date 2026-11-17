@@ -1,0 +1,123 @@
+class CPoint {
+public:
+	int X;
+	int Y;
+	string Name;
+	ref CPoint Next;
+
+	CPoint();
+	void Set(int X, int Y);
+	int Sum();
+	ref CPoint Self();
+	CPoint Copy();
+	void Link(ref CPoint Next);
+	void Move(int d);
+	void Each(ref array<int> Values);
+};
+
+class SPair {
+public:
+	int A;
+	float B;
+};
+
+class CGauge {
+public:
+	int Value { get; set; } = 10;
+	string Label { get; set; }
+	SPair Pair { get; set; }
+	ref CPoint Origin { get; set; }
+	int Max { get; } = 100;
+
+	int m_Half;
+
+	int Doubled {
+		get {
+			return this.m_Half * 2;
+		}
+		set {
+			this.m_Half = value / 2;
+		}
+	}
+	int Level {
+		get; set;
+		preset {
+			if (newValue > this.Max) {
+				newValue = this.Max;
+			}
+		}
+		postset {
+			g_Count += oldValue;
+		}
+	}
+	SPair Last {
+		get; set;
+		postset {
+			g_Count += oldValue.A;
+		}
+	}
+	event DG_Notify Changed;
+	event DG_Notify Moved { add; remove; }
+	event DG_Notify Reset {
+		post {
+			this.Value = 0;
+		}
+	}
+
+	void Update(int n);
+};
+
+interface IShape {
+	int Area();
+	string Name { get; }
+	int Size { get; set; }
+};
+
+interface INamed {
+	string Label();
+};
+
+class CRect implements IShape, INamed {
+public:
+	int W;
+	int H;
+	IShape Next;
+	array<IShape> Shapes;
+
+	string Name { get; }
+	int Size { get; set; }
+
+	int D = 4;
+
+	int Area();
+	string Label();
+	IShape Self();
+	static int Twice(int n);
+};
+
+class CCircle implements IShape {
+public:
+	int R;
+
+	string Name { get; }
+	int Size { get; set; }
+
+	int Area();
+};
+
+class CBox<T> {
+public:
+	T Value;
+
+	void Set(T v);
+	T Get();
+};
+
+enum EColor {
+	Red = 0,
+	Green = 5,
+	Blue = 6,
+	White = 7
+};
+
+delegate void DG_Notify (int);

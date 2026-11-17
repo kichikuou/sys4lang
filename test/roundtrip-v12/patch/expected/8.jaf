@@ -1,0 +1,79 @@
+int CRect::Area()
+{
+	return this.W * this.H;
+}
+
+string CRect::Name::get()
+{
+	return "rect";
+}
+
+string CRect::Label()
+{
+	return "rect";
+}
+
+IShape CRect::Self()
+{
+	return IShape(this);
+}
+
+int CRect::Twice(int n)
+{
+	return n * 3;
+}
+
+int CCircle::Area()
+{
+	return this.R * this.R * 3;
+}
+
+string CCircle::Name::get()
+{
+	return "circle";
+}
+
+int Shapes(ref CRect r, IShape s)
+{
+	IShape t = r;
+	IShape u;
+	u <- s;
+	r.Next <- t;
+	r.Shapes.PushBack(r);
+	r.Shapes[0] <- s;
+	int total = s.Area() + t.Size;
+	t.Size = 3;
+	t.Size += 2;
+	foreach (x : r.Shapes) {
+		total += x.Area();
+	}
+	if (s === t) {
+		total += 1;
+	}
+	interface c = CCircle(s);
+	if (c !== NULL) {
+		total += c.R;
+	}
+	c <- NULL;
+	INamed n = INamed(s);
+	string label = n?.Label() ?? "";
+	if (interface q = CRect(s)) {
+		total += q.W;
+	}
+	total += r.Next?.Area() ?? 0;
+	total += CRect::Twice(total);
+	return total;
+}
+
+int Colors(string s, int n)
+{
+	EColor c = EColor::Parse(s) ?? 0;
+	if (EColor::Parse(n) === NULL) {
+		c = EColor::Blue;
+	}
+	string name = c.String();
+	array<EColor> all = EColor::GetList();
+	bool ok = EColor::IsExist(n);
+	return EColor::Numof() + c;
+}
+

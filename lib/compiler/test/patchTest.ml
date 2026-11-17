@@ -1341,3 +1341,354 @@ float g() { return Math.Abs(-1.5); }
         1 | int Abs(string x);
             ^^^^^^^^^^^^^^^^^^
     |}]
+
+let array_hll =
+  ( "Array.hll",
+    "void Alloc(ref array<hll_param> self, int Numof, int Numof2, int Numof3, \
+     int Numof4);" )
+
+let build_v12 src = build ~version:(12, 0) [ ("base.jaf", src); array_hll ]
+let v12_project src = [ ("base.jaf", src); array_hll ]
+
+(* The original compiler can make a readonly version of a function: a second
+   function with the same name and types. *)
+let add_readonly_version ain name =
+  let f = Option.value_exn (Ain.get_function ain name) in
+  Ain.write_function ain { f with index = (Ain.add_function ain name).index }
+
+let print_versions ain name =
+  Ain.function_iter ain ~f:(fun f ->
+      if String.equal f.name name then
+        printf "%d %s: address=%d vars=%d crc=%ld\n" f.index f.name f.address
+          (List.length f.vars) f.crc)
+
+let%expect_test "ain v12 readonly versions" =
+  let src body =
+    sprintf "class C { public: int n; int Get(); };\nint C::Get() { %s }" body
+  in
+  let run ~keep_crc =
+    let ain = build_v12 (src "return this.n;") in
+    add_readonly_version ain "C@Get";
+    patch ain ~quiet:true ~keep_crc ~targets:[ "C::Get" ]
+      (v12_project (src "int m = this.n; return m;"));
+    print_versions ain "C@Get"
+  in
+  (* Both versions run the new code. *)
+  run ~keep_crc:false;
+  run ~keep_crc:true;
+  [%expect
+    {|
+    1 C@Get: address=44 vars=1 crc=-1560739674
+    2 C@Get: address=44 vars=1 crc=-1560739674
+    1 C@Get: address=44 vars=1 crc=1212459943
+    2 C@Get: address=44 vars=1 crc=1212459943
+    |}]
+
+let%expect_test "ain v12 readonly in the names of types" =
+  let src =
+    {|
+class Box<T> { public: T Value; };
+delegate void D<T>(T x);
+void f(ref Box<int> b, D<int> d) {}
+|}
+  in
+  let ain = build_v12 src in
+  let s = Option.value_exn (Ain.get_struct ain "Box<int>") in
+  Ain.write_struct ain { s with name = "Box<readonly int>" };
+  let d = Option.value_exn (Ain.get_delegate ain "D<int>") in
+  Ain.write_delegate ain { d with name = "D<readonly int>" };
+  let nr_structs = Ain.nr_structs ain in
+  let nr_delegates = Ain.nr_delegates ain in
+  patch ain ~quiet:true ~targets:[ "f" ] (v12_project src);
+  printf "added: %d structs, %d delegates\n"
+    (Ain.nr_structs ain - nr_structs)
+    (Ain.nr_delegates ain - nr_delegates);
+  [%expect {| added: 0 structs, 0 delegates |}]
+
+(* The base AIN of an interface whose method A has a readonly version, which
+   takes the slot after A. *)
+let interface_base () =
+  let ain =
+    build_v12
+      {|
+interface I { int A(); int A2(); int B(); };
+class C implements I { public: int A(); int A2(); int B(); };
+int C::A() { return 1; }
+int C::A2() { return 1; }
+int C::B() { return 2; }
+int f(I i) { return 0; }
+|}
+  in
+  List.iter [ "I"; "C" ] ~f:(fun c ->
+      let f = Option.value_exn (Ain.get_function ain (c ^ "@A2")) in
+      Ain.write_function ain { f with name = c ^ "@A" });
+  ain
+
+let interface_project ?(interface = "int A(); int B();") body =
+  sprintf
+    {|
+interface I { %s };
+class C implements I { public: int A(); int B(); int D(); };
+int C::A() { return 1; }
+int C::B() { return 2; }
+int C::D() { return 3; }
+int f(I i) { %s }
+|}
+    interface body
+
+let%expect_test "ain v12 vtable slots of the base AIN" =
+  (* B is in the slot 2, and the vtable of C has 3 slots. *)
+  patch (interface_base ())
+    (v12_project (interface_project "return i.B();"))
+    ~targets:[ "f"; "C" ];
+  [%expect
+    {|
+    220: FUNC f
+    226: PUSHLOCALPAGE
+    228: PUSH 0
+    234: REFREF
+    236: DUP_U2
+    238: PUSH 0
+    244: REF
+    246: SWAP
+    248: PUSH 2
+    254: ADD
+    256: REF
+    258: CALLMETHOD 0
+    264: RETURN
+    266: PUSH 0
+    272: RETURN
+    274: ENDFUNC f
+    280: FUNC C@0
+    286: PUSHSTRUCTPAGE
+    288: PUSH 0
+    294: REF
+    296: DUP
+    298: PUSH 3
+    304: PUSH -1
+    310: PUSH -1
+    316: PUSH -1
+    322: CALLHLL library(0), library_function(0), 10
+    336: DUP
+    338: PUSH 0
+    344: PUSH 4
+    350: ASSIGN
+    352: POP
+    354: DUP
+    356: PUSH 1
+    362: PUSH 4
+    368: ASSIGN
+    370: POP
+    372: DUP
+    374: PUSH 2
+    380: PUSH 6
+    386: ASSIGN
+    388: POP
+    390: POP
+    392: RETURN
+    |}]
+
+let%expect_test "ain v12 methods of existing interfaces" =
+  let run interface =
+    patch (interface_base ()) ~quiet:true ~targets:[ "f" ]
+      (v12_project (interface_project ~interface "return 0;"))
+  in
+  run "int B(); int A();";
+  run "int A(); int B(); int D();";
+  [%expect
+    {|
+    base.jaf:2:1-35: Methods of interface I cannot be changed
+        2 | interface I { int B(); int A(); };
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    base.jaf:2:1-44: Methods of interface I cannot be changed
+        2 | interface I { int A(); int B(); int D(); };
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "ain v12 interfaces of existing classes" =
+  let src implements =
+    sprintf
+      {|
+interface I { int A(); };
+interface J { int B(); };
+class C implements %s { public: int A(); int B(); };
+int C::A() { return 1; }
+int C::B() { return 2; }
+int f(J j) { return 0; }
+|}
+      implements
+  in
+  let run ?(targets = [ "f" ]) implements =
+    patch
+      (build_v12 (src "I"))
+      ~quiet:true ~targets
+      (v12_project (src implements))
+  in
+  run "J, I";
+  run "I, J";
+  run ~targets:[ "f"; "C" ] "I, J";
+  [%expect
+    {|
+    base.jaf:4:1-55: Existing interfaces of C must keep their order
+        4 | class C implements J, I { public: int A(); int B(); };
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    base.jaf:4:1-55: New interfaces of C require selecting C
+        4 | class C implements I, J { public: int A(); int B(); };
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "ain v12 new interfaces and enums" =
+  let run targets src =
+    patch
+      (build_v12 "int f() { return 1; }")
+      ~targets ~quiet:true (v12_project src)
+  in
+  run [ "f" ] "interface I { int A(); }; int f() { return 1; }";
+  run [ "f" ] "enum E { A }; int f() { return 1; }";
+  run [ "f"; "I" ] "interface I { int A(); }; int f() { return 1; }";
+  run [ "f"; "E" ] "enum E { A }; int f() { return E::A; }";
+  [%expect
+    {|
+    base.jaf:1:1-26: New interface I must be selected
+        1 | interface I { int A(); }; int f() { return 1; }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^
+    base.jaf:1:1-14: New enum E must be selected
+        1 | enum E { A }; int f() { return 1; }
+            ^^^^^^^^^^^^^
+    |}]
+
+let%expect_test "ain v12 existing enums" =
+  let ain = build_v12 "enum E { A }; int f() { return E::A; }" in
+  print_function ain "E::GetList";
+  (* An enum that is not selected keeps its functions. *)
+  patch ain ~quiet:true ~targets:[ "f" ]
+    (v12_project "enum E { A, B }; int f() { return E::B; }");
+  print_function ain "E::GetList";
+  patch ain ~quiet:true ~targets:[ "E" ]
+    (v12_project "enum E { A, B }; int f() { return E::A; }");
+  print_function ain "E::GetList";
+  [%expect
+    {|
+    4 E::GetList: address=232 nr_args=0 vars=[array<enum<0>> result]
+    4 E::GetList: address=232 nr_args=0 vars=[array<enum<0>> result]
+    4 E::GetList: address=706 nr_args=0 vars=[array<enum<0>> result]
+    |}]
+
+let%expect_test "ain v12 member initializers of classes that are not selected" =
+  let src =
+    {|
+delegate int D();
+class C { public: D m_d = () => int { return 1; }; int n = 2; };
+int f() { return 1; }
+|}
+  in
+  let ain = build_v12 src in
+  let nr_functions = Ain.nr_functions ain in
+  patch ain ~quiet:true ~targets:[ "f" ] (v12_project src);
+  printf "added: %d\n" (Ain.nr_functions ain - nr_functions);
+  [%expect {| added: 0 |}]
+
+let box_src body =
+  sprintf
+    {|
+class Box<T> { public: T Value; void Set(T v); };
+void Box<T>::Set(T v) { %s }
+Box<int> g_int;
+int f() { return 0; }
+int g() { Box<string> b; b.Set("s"); return 0; }
+|}
+    body
+
+let print_box_methods ain =
+  List.iter
+    [ "Box<int>@Set"; "Box<string>@Set"; "Box<float>@Set" ]
+    ~f:(print_function ain)
+
+let%expect_test "ain v12 class templates" =
+  let patched = box_src "this.Value = v; this.Value = v;" in
+  let run ?(targets = []) ?(extras = []) project =
+    let ain = build_v12 (box_src "this.Value = v;") in
+    patch ain ~quiet:true ~targets ~extras (v12_project project);
+    print_box_methods ain
+  in
+  (* A target selects the method of all instances in the base AIN. *)
+  run ~targets:[ "Box::Set" ] patched;
+  (* So does a template in a patch file. *)
+  run
+    ~extras:[ ("fix.jaf", "void Box<T>::Set(T v) { this.Value = v; v = v; }") ]
+    (box_src "this.Value = v;");
+  (* An instance that the base AIN does not have is added. *)
+  run ~targets:[ "f" ]
+    (String.substr_replace_first patched ~pattern:"return 0;"
+       ~with_:"Box<float> b; b.Set(1.0); return 0;");
+  [%expect
+    {|
+    3 Box<int>@Set: address=212 nr_args=1 vars=[int v]
+    4 Box<string>@Set: address=264 nr_args=1 vars=[string v]
+    Box<float>@Set: none
+    3 Box<int>@Set: address=212 nr_args=1 vars=[int v]
+    4 Box<string>@Set: address=264 nr_args=1 vars=[string v]
+    Box<float>@Set: none
+    3 Box<int>@Set: address=130 nr_args=1 vars=[int v]
+    4 Box<string>@Set: address=166 nr_args=1 vars=[string v]
+    5 Box<float>@Set: address=302 nr_args=1 vars=[float v]
+    |}]
+
+let id_src body =
+  sprintf
+    {|
+T Id<T>(T x) { %s }
+int f() { return Id<int>(1); }
+string g() { return Id<string>("s"); }
+|}
+    body
+
+let%expect_test "ain v12 function templates" =
+  let run targets body =
+    let ain = build_v12 (id_src "return x;") in
+    let nr_functions = Ain.nr_functions ain in
+    patch ain ~quiet:true ~targets (v12_project (id_src body));
+    printf "added: %d\n" (Ain.nr_functions ain - nr_functions);
+    print_function ain "Id<int>";
+    print_function ain "Id<string>"
+  in
+  (* A target selects all instances in the base AIN. *)
+  run [ "Id" ] "T y = x; return y;";
+  (* An instance in the base AIN is not compiled for its caller. *)
+  run [ "f" ] "return x;";
+  [%expect
+    {|
+    added: 0
+    3 Id<int>: address=164 nr_args=1 vars=[int x, int y]
+    4 Id<string>: address=218 nr_args=1 vars=[string x, string y]
+    added: 0
+    3 Id<int>: address=80 nr_args=1 vars=[int x]
+    4 Id<string>: address=118 nr_args=1 vars=[string x]
+    |}]
+
+let%expect_test "ain v12 template errors" =
+  let run ?(extras = []) src targets =
+    patch (build_v12 src) ~targets ~extras ~quiet:true (v12_project src)
+  in
+  run (box_src "this.Value = v;") [ "Box<int>::Set" ];
+  run (id_src "return x;") [ "Id<int>" ];
+  run
+    {|
+class Unused<T> { public: void M(); };
+void Unused<T>::M() {}
+int f() { return 1; }
+|}
+    [ "Unused::M" ];
+  run
+    (box_src "this.Value = v;")
+    ~extras:[ ("fix.jaf", "class Box { public: int Value; };") ]
+    [];
+  [%expect
+    {|
+    Unknown patch target: Box<int>::Set
+    Unknown patch target: Id<int>
+    Unused::M has no instances in the base AIN
+    fix.jaf:1:1-34: Box is already declared
+        1 | class Box { public: int Value; };
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}]
