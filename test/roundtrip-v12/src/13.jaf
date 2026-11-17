@@ -1,0 +1,6 @@
+T CSize::Zero<T>()
+{
+	T x;
+	return x;
+}
+

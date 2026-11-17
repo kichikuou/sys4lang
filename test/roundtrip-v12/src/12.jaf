@@ -1,0 +1,5 @@
+void CSize::Put<T>(T v)
+{
+	this.Id = "put";
+}
+

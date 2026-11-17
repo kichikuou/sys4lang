@@ -58,9 +58,12 @@ jobs:
       - name: Unit tests
         run: opam exec -- dune runtest
 
-      - name: Roundtrip test
+      - name: Roundtrip tests
         shell: bash
-        run: test/roundtrip/run.sh
+        run: |
+          test/roundtrip/run.sh
+          test/roundtrip-v11/run.sh
+          test/roundtrip-v12/run.sh
 
       - name: Smoke tests
         shell: bash

@@ -103,6 +103,19 @@ public:
 	int Area();
 };
 
+class CSize {
+public:
+	[name2("w")] int W = 1;
+	int H = this.W * 2;
+
+	[name2("id")] string Id { get; set; }
+
+	void Put<T>(T v);
+	static T Zero<T>();
+	CSize();
+	CSize(int W, int H);
+};
+
 class CBox<T> {
 public:
 	T Value;
@@ -118,3 +131,4 @@ enum EColor {
 };
 
 delegate void DG_Notify (int);
+delegate void DG_Handler<T> (ref T);

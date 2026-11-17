@@ -1,0 +1,47 @@
+CSize::CSize()
+{
+}
+
+CSize::CSize(int W, int H)
+{
+	this.W = W;
+	this.H = H;
+}
+
+int Paint(int n)
+{
+	return n;
+}
+
+int Paint(EColor c)
+{
+	return c + 1;
+}
+
+void OnSize(ref CSize s)
+{
+	s.W = 0;
+}
+
+void OnName(ref string s)
+{
+	s = "";
+}
+
+int Misc(int n, string t)
+{
+	ref CSize s = new CSize(n, 2);
+	s.Put<int>(n);
+	s.Put<string>(t);
+	n += CSize::Zero<int>();
+	t += CSize::Zero<string>();
+	DG_Handler<CSize> h = &OnSize;
+	h(s);
+	DG_Handler<string> g = &OnName;
+	g(t);
+	DG_Func<int, int> f = (int x) => int {
+		return x + 1;
+	};
+	return f(n) + Paint(EColor(n));
+}
+
