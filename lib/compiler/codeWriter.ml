@@ -230,7 +230,7 @@ class virtual code_writer ctx debug_info =
       | Some loop ->
           loop.continue_addrs <- (current_address + 2) :: loop.continue_addrs;
           self#write_instruction1 JUMP 0
-      | None -> compile_error "'continue' statement outside of loop" node
+      | None -> compiler_bug "continue outside of loop" (Some node)
 
     (** Make the pending 'continue' jumps of the innermost loop jump to the
         current address. *)
@@ -249,7 +249,7 @@ class virtual code_writer ctx debug_info =
     method push_break_addr addr node =
       match Stack.top cflow_stmts with
       | Some stmt -> stmt.break_addrs <- addr :: stmt.break_addrs
-      | None -> compile_error "'break' statement outside of loop" node
+      | None -> compiler_bug "break outside of loop or switch" (Some node)
 
     (* Feed a 32-bit word into the running CRC. *)
     method private crc_push_word n = crc_state <- Crc32.feed_word crc_state n
