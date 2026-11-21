@@ -571,7 +571,6 @@ let parameter_types (f : fundecl) (args : expression option list) =
    same type, 2 for a type that needs no conversion, 1 for an implicit
    conversion. [None] if the argument cannot be passed. *)
 let arg_match_score (param_t : jaf_type) (arg : expression) =
-  let strip_ref = function Ref t -> t | t -> t in
   let p = strip_ref param_t in
   let a = strip_ref arg.ty in
   match (p, a) with

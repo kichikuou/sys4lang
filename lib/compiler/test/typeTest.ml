@@ -990,7 +990,83 @@ let%expect_test "overloads" =
     -:4:7-23: Duplicate function definition
         4 |       void f(int y) {}
                   ^^^^^^^^^^^^^^^^
-    |}]
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      void f(int x) {}
+      int f(int x) { return x; }
+    |};
+  [%expect
+    {|
+    -:3:7-33: f conflicts with an overload that differs only in ref or return type
+        3 |       int f(int x) { return x; }
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      class C {
+        void f(int x);
+        int f(int x);
+      };
+    |};
+  [%expect
+    {|
+    -:4:9-22: f conflicts with an overload that differs only in ref or return type
+        4 |         int f(int x);
+                    ^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(12, 0)
+    {|
+      void f<T>(T x) {}
+      int f<T>(T x) { return 0; }
+    |};
+  [%expect
+    {|
+    -:3:7-34: f conflicts with an overload that differs only in ref or return type
+        3 |       int f<T>(T x) { return 0; }
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      void f(int x, string s) {}
+      void f(ref int x, string s) {}
+    |};
+  [%expect
+    {|
+    -:3:7-37: f conflicts with an overload that differs only in ref or return type
+        3 |       void f(ref int x, string s) {}
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      class C {
+        void f(int x);
+        void f(ref int x);
+      };
+    |};
+  [%expect
+    {|
+    -:4:9-27: f conflicts with an overload that differs only in ref or return type
+        4 |         void f(ref int x);
+                    ^^^^^^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(12, 0)
+    {|
+      void f<T>(T x) {}
+      void f<T>(ref T x) {}
+    |};
+  [%expect
+    {|
+    -:3:7-28: f conflicts with an overload that differs only in ref or return type
+        3 |       void f<T>(ref T x) {}
+                  ^^^^^^^^^^^^^^^^^^^^^
+    |}];
+  type_test ~ain_version:(11, 0)
+    {|
+      void f(ref int x) {}
+      void f(ref float x) {}
+    |};
+  [%expect {| ok |}]
 
 let%expect_test "property before AIN v11" =
   type_test {|

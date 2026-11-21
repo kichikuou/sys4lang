@@ -54,6 +54,14 @@ let same_signature ctx (a : fundecl) (b : fundecl) =
   in
   ft_compatible (source_ft a) (source_ft b)
 
+(* True if [a] and [b] have the same parameter types, when "ref" is removed
+   from the parameter types. *)
+let same_params_except_ref ctx (a : fundecl) (b : fundecl) =
+  let source_params (f : fundecl) =
+    List.map f.params ~f:(fun p -> strip_ref (source_type ctx p.type_spec.ty))
+  in
+  List.equal jaf_type_equal (source_params a) (source_params b)
+
 (* Default argument values and access modifiers are specified in the
    declaration. The definition gets them from the declaration. *)
 let inherit_declaration (decl : fundecl) (def : fundecl) =
@@ -62,10 +70,13 @@ let inherit_declaration (decl : fundecl) (def : fundecl) =
   def.is_static <- decl.is_static
 
 (* Adds [f] to the overloads of [name] in [table]. [same] tells if two
-   records are the declaration and the definition of one function. A function
-   that is not the same as the others is a new overload if [can_overload] is
-   true. *)
-let add_function table name ~same ~can_overload (f : fundecl) =
+   records are the declaration and the definition of one function, and
+   [same_params_except_ref] if they have the same parameter types without
+   "ref". A function that is not the same as the others is a new overload if
+   [can_overload] is true and no other overload has the same parameter types
+   without "ref". *)
+let add_function table name ~same ~same_params_except_ref ~can_overload
+    (f : fundecl) =
   let node = ASTDeclaration (Function f) in
   let entries = Hashtbl.find_multi table name in
   let entry = List.find entries ~f:(fun e -> same f (entry_fundecl e)) in
@@ -73,6 +84,15 @@ let add_function table name ~same ~can_overload (f : fundecl) =
   | None, _ ->
       if (not (List.is_empty entries)) && not can_overload then
         compile_error "Function signature mismatch" node;
+      if
+        List.exists entries ~f:(fun e ->
+            same_params_except_ref f (entry_fundecl e))
+      then
+        compile_error
+          (f.name
+         ^ " conflicts with an overload that differs only in ref or return type"
+          )
+          node;
       Hashtbl.set table ~key:name ~data:(entries @ [ new_function_entry f ])
   | Some { def = Some _; _ }, Some _ ->
       compile_error "Duplicate function definition" node
@@ -95,6 +115,7 @@ let add_function table name ~same ~can_overload (f : fundecl) =
 (* Registers [f]. Functions of the same name are overloads in AIN v11+. *)
 let register_function ?(can_overload = true) ctx (f : fundecl) =
   add_function ctx.functions (mangled_name f) ~same:(same_signature ctx)
+    ~same_params_except_ref:(same_params_except_ref ctx)
     ~can_overload:(can_overload && ctx.version >= 1100)
     f
 
@@ -105,7 +126,8 @@ let template_key (f : fundecl) =
 
 let register_function_template ?(can_overload = true) ctx (f : fundecl) =
   add_function ctx.templates.function_templates (template_key f)
-    ~same:Template.same_signature ~can_overload f
+    ~same:Template.same_signature
+    ~same_params_except_ref:Template.same_params_except_ref ~can_overload f
 
 let register_global ctx decl (g : variable) =
   match Hashtbl.add ctx.globals ~key:g.name ~data:g with

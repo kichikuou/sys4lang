@@ -112,6 +112,7 @@ let is_scalar = function
   | _ -> false
 
 let is_ref = function Ref _ -> true | _ -> false
+let strip_ref = function Ref t -> t | t -> t
 
 let is_ref_scalar = function
   | Ref (Int | Bool | Float | LongInt | FuncType _ | EnumType _) -> true

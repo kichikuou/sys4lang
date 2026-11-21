@@ -36,15 +36,14 @@ let make_substitution loc params (args : jaf_type list) : substitution =
 (* "ref T" is "ref U" if the type argument of T is "ref U". The location of a
    value that a hook takes has the type of the value without "ref". *)
 let rec subst_type (s : substitution) (t : jaf_type) =
-  let without_ref = function Ref t -> t | t -> t in
   match t with
   | Unresolved name ->
       Option.value (List.Assoc.find s name ~equal:String.equal) ~default:t
   | UnresolvedGeneric (name, args) ->
       UnresolvedGeneric (name, List.map args ~f:(subst_type s))
-  | Ref t -> Ref (without_ref (subst_type s t))
+  | Ref t -> Ref (strip_ref (subst_type s t))
   | Array t -> Array (subst_type s t)
-  | VarRef t -> VarRef (without_ref (subst_type s t))
+  | VarRef t -> VarRef (strip_ref (subst_type s t))
   | Option t -> Option (subst_type s t)
   | t -> t
 
@@ -281,17 +280,29 @@ let instantiate_function (t : fundecl) args loc =
   let s = make_substitution loc t.type_params args in
   { (copy_fundecl s t) with name = instance_name t.name args; type_params = [] }
 
+(* The return type and the parameter types of the function template [f], with
+   the type parameters named by their positions. *)
+let template_signature (f : fundecl) =
+  let s =
+    List.mapi f.type_params ~f:(fun i p ->
+        (p, Unresolved (Printf.sprintf "<%d>" i)))
+  in
+  let subst (t : type_specifier) = subst_type s t.ty in
+  (subst f.return, List.map f.params ~f:(fun p -> subst p.type_spec))
+
+let same_type_param_count (a : fundecl) (b : fundecl) =
+  List.length a.type_params = List.length b.type_params
+
 (* True if the function templates [a] and [b] have the same parameter types
    and return type, when the type parameters are named by their positions. *)
 let same_signature (a : fundecl) (b : fundecl) =
-  let signature (f : fundecl) =
-    let s =
-      List.mapi f.type_params ~f:(fun i p ->
-          (p, Unresolved (Printf.sprintf "<%d>" i)))
-    in
-    List.map
-      (f.return.ty :: List.map f.params ~f:(fun p -> p.type_spec.ty))
-      ~f:(subst_type s)
-  in
-  List.length a.type_params = List.length b.type_params
-  && List.equal jaf_type_equal (signature a) (signature b)
+  let ra, pa = template_signature a and rb, pb = template_signature b in
+  same_type_param_count a b && jaf_type_equal ra rb
+  && List.equal jaf_type_equal pa pb
+
+(* True if the function templates [a] and [b] have the same parameter types,
+   when the type parameters are named by their positions and "ref" is removed
+   from the parameter types. *)
+let same_params_except_ref (a : fundecl) (b : fundecl) =
+  let params f = List.map (snd (template_signature f)) ~f:strip_ref in
+  same_type_param_count a b && List.equal jaf_type_equal (params a) (params b)
