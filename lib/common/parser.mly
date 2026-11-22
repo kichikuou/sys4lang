@@ -636,7 +636,7 @@ condition_declaration
 
 iteration_statement
   : WHILE LPAREN expression RPAREN statement { While ($3, $5) }
-  | DO statement WHILE LPAREN expression RPAREN { DoWhile ($5, $2) }
+  | DO statement WHILE LPAREN expression RPAREN SEMICOLON { DoWhile ($5, $2) }
   | FOR LPAREN expression_statement expression? SEMICOLON expression? RPAREN statement
     { For (stmt $loc($3) $3,
            $4,
