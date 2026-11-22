@@ -597,13 +597,24 @@ class variable_alloc_visitor ctx =
           self#visit_property_object obj;
           self#visit_expression rhs;
           self#hold_setter_argument p rhs
+      | For (init, test, inc, body) ->
+          (* The for-init declaration is in the enclosing scope, so break and
+             continue do not release its variables. *)
+          self#visit_statement init;
+          self#start_scope;
+          self#env#push;
+          Option.iter test ~f:self#visit_expression;
+          Option.iter inc ~f:self#visit_expression;
+          self#visit_statement body;
+          self#env#pop;
+          self#end_scope ScopeLoop
       | _ -> self#visit_other_statement stmt
 
     method private visit_other_statement stmt =
       (match stmt.node with
       | Compound _ -> self#start_scope
       | While (_, _) | DoWhile (_, _) -> self#start_scope
-      | For (_, _, _, _) | ForEach _ -> self#start_scope
+      | ForEach _ -> self#start_scope
       | Switch (_, _) -> self#start_scope
       | Label name -> self#add_label name stmt
       | Goto name -> self#add_goto name stmt
@@ -623,7 +634,7 @@ class variable_alloc_visitor ctx =
           | _ -> ())
       | Compound _ -> self#end_scope ScopeAnon
       | While (_, _) | DoWhile (_, _) -> self#end_scope ScopeLoop
-      | For (_, _, _, _) | ForEach _ -> self#end_scope ScopeLoop
+      | ForEach _ -> self#end_scope ScopeLoop
       | Switch (_, _) -> self#end_scope ScopeSwitch
       | _ -> ()
 

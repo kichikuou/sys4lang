@@ -1,3 +1,7 @@
+struct Counter {
+	int n;
+};
+
 int main()
 {
 	int i = 1;
@@ -11,6 +15,13 @@ int main()
 	for (int j = 0; j < 5; j++)
 		;
 	assert(j == 5);
+
+	// Its object lives until the end of the enclosing block.
+	for (Counter c; c.n < 5; c.n++) {
+		if (c.n == 3)
+			break;
+	}
+	assert(c.n == 3);
 
 	return 0;
 }

@@ -795,8 +795,8 @@ class jaf_compiler ctx debug_info =
           (* loop end *)
           self#end_loop
       | For (decl, None, None, body) ->
-          (* loop init *)
-          self#compile_block [ decl ];
+          (* loop init, in the enclosing block *)
+          self#compile_statement decl;
           (* loop body *)
           let loop_addr = current_address in
           self#start_loop loop_addr;
@@ -804,8 +804,8 @@ class jaf_compiler ctx debug_info =
           self#write_instruction1 JUMP loop_addr;
           self#end_loop
       | For (decl, test, inc, body) ->
-          (* loop init *)
-          self#compile_block [ decl ];
+          (* loop init, in the enclosing block *)
+          self#compile_statement decl;
           (* loop test *)
           let test_addr = current_address in
           let break_addr =

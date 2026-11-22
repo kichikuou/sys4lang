@@ -2058,10 +2058,11 @@ class jaf_compiler ctx debug_info =
         self#write_address_at end_addr current_address)
       else self#write_address_at else_addr current_address
 
-    (* The variables declared in [init] are released after the loop. *)
+    (* The for-init declaration is in the enclosing block, which releases its
+       variables. *)
     method private compile_for init test inc body =
-      self#start_scope;
       self#compile_statement init;
+      self#start_scope;
       (match (test, inc) with
       | None, None ->
           let loop_addr = current_address in

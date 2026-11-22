@@ -1112,6 +1112,110 @@ let%expect_test "local delete" =
         124: FUNC NULL
         130: EOF |}]
 
+let%expect_test "for-init variable in the enclosing block" =
+  compile_test
+    {|
+      struct S { int n; };
+      void f(bool x) {
+        {
+          for (S s; x;) {
+            if (x) break;
+            continue;
+          }
+          s.n = 1;
+        }
+      }
+    |};
+  [%expect
+    {|
+    000: FUNC f
+    006: SH_LOCALDELETE s
+    012: SH_LOCALCREATE s, struct(0)
+    022: SH_LOCALREF x
+    028: IFZ 82
+    034: JUMP 46
+    040: JUMP 22
+    046: SH_LOCALREF x
+    052: IFZ 70
+    058: JUMP 82
+    064: JUMP 70
+    070: JUMP 40
+    076: JUMP 40
+    082: SH_LOCALREF s
+    088: PUSH 0
+    094: PUSH 1
+    100: ASSIGN
+    102: POP
+    104: SH_LOCALDELETE s
+    110: RETURN
+    112: ENDFUNC f
+    118: EOF test.jaf
+    124: FUNC NULL
+    130: EOF
+    |}];
+  compile_test ~ain_version:(12, 0)
+    {|
+      class C { public: int n; };
+      void f(bool x) {
+        {
+          for (C c; x;) {
+            if (x) break;
+            continue;
+          }
+          c.n = 1;
+        }
+      }
+    |};
+  [%expect
+    {|
+    000: FUNC f
+    006: PUSHLOCALPAGE
+    008: PUSH 1
+    014: DUP2
+    016: REF
+    018: DELETE
+    020: DUP2
+    022: NEW struct(0), -1
+    032: ASSIGN
+    034: POP
+    036: POP
+    038: POP
+    040: PUSHLOCALPAGE
+    042: PUSH 0
+    048: REF
+    050: IFZ 114
+    056: JUMP 74
+    062: JUMP 40
+    068: JUMP 40
+    074: PUSHLOCALPAGE
+    076: PUSH 0
+    082: REF
+    084: IFNZ 96
+    090: JUMP 102
+    096: JUMP 114
+    102: JUMP 62
+    108: JUMP 62
+    114: PUSHLOCALPAGE
+    116: PUSH 1
+    122: REF
+    124: PUSH 0
+    130: PUSH 1
+    136: ASSIGN
+    138: POP
+    140: PUSHLOCALPAGE
+    142: PUSH 1
+    148: DUP2
+    150: REF
+    152: DELETE
+    154: PUSH -1
+    160: ASSIGN
+    162: POP
+    164: RETURN
+    166: ENDFUNC f
+    172: EOF 0
+    178: FUNC NULL
+    |}]
+
 let%expect_test "local delete with goto" =
   compile_test
     {|
