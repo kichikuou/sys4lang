@@ -163,7 +163,8 @@ let interface_var keyword_loc name loc (init : expression) =
       { v with is_interface_decl = true }
   | _ ->
       CompileError.raise
-        "The initializer of an interface variable must be a cast T(e)."
+        (Printf.sprintf "The initializer of interface %s must be a cast T(e)."
+           name)
         init.loc
 
 let foreach_var loc name =

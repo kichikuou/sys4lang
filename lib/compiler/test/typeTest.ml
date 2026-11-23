@@ -1124,9 +1124,9 @@ let%expect_test "class cast is a reference" =
       class C implements I {
       public:
         int Area() { return 1; }
-        void m(I s, ref C r, C a);
+        void m(ref I s, ref C r, C a);
       };
-      void C::m(I s, ref C r, C a) {
+      void C::m(ref I s, ref C r, C a) {
         C(s) === NULL;     // ok
         C(s) === r;        // ok
         C(s) === a;        // ok
@@ -1141,13 +1141,13 @@ let%expect_test "class cast is a reference" =
     |};
   [%expect
     {|
-    -:13:18-19: Type error: expected ref C; got I
+    -:13:18-19: Type error: expected ref C; got ref I
        13 |         C(s) === s;        // error: referenced type mismatch
                              ^
     -:14:9-10: Type error: expected ref C; got C
        14 |         a === C(s);        // error: lhs is not a reference
                     ^
-    -:18:11-19: A class variable cannot hold an interface value.
+    -:18:11-19: A class variable cannot hold an interface reference.
        18 |         C b = C(s);        // error: a class variable cannot hold the object
                       ^^^^^^^^
     |}]
@@ -1882,17 +1882,17 @@ let%expect_test "interface values" =
     interface J { int Size(); };
     class C implements I { public: int w; int Area() { return w; } };
     class D { public: int n; };
-    class M { public: I m; I P { get; set; } };
-    I Self(ref C c) { return c; }
+    class M { public: ref I m; ref I P { get; set; } };
+    ref I Self(ref C c) { return c; }
     void g(ref M mm, ref C c) {
       mm?.m <- c;
       mm?.P <- c;
       mm.P = c;
       mm?.m = c;
     }
-    void f(I i, ref C c, D d, array<I> list) {
-      I a = c;
-      I b = NULL;
+    void f(ref I i, ref C c, D d, array<ref I> list) {
+      ref I a = c;
+      ref I b = NULL;
       a <- c;
       a <- i;
       list[0] <- c;
@@ -1900,13 +1900,13 @@ let%expect_test "interface values" =
       bool same = a === i;
       a = i;
       list[0] = c;
-      I e = d;
+      ref I e = d;
       a <- d;
       same = a == i;
       C x = C(i);
       ref C y = C(i);
-      J j = J(i);
-      I k = I(c);
+      ref J j = J(i);
+      ref I k = I(c);
       D z = D(c);
       interface r = C(i);
       r.w = 1;
@@ -1921,39 +1921,90 @@ let%expect_test "interface values" =
   |};
   [%expect
     {|
-    -:11:7-15: Use <- to assign to an interface variable.
+    -:11:7-15: Use <- to assign to an interface reference.
        11 |       mm.P = c;
                   ^^^^^^^^
-    -:12:7-16: Use <- to assign to an interface variable.
+    -:12:7-16: Use <- to assign to an interface reference.
        12 |       mm?.m = c;
                   ^^^^^^^^^
-    -:22:7-12: Use <- to assign to an interface variable.
+    -:22:7-12: Use <- to assign to an interface reference.
        22 |       a = i;
                   ^^^^^
-    -:23:7-18: Use <- to assign to an interface variable.
+    -:23:7-18: Use <- to assign to an interface reference.
        23 |       list[0] = c;
                   ^^^^^^^^^^^
-    -:24:13-14: Type error: expected I; got D
-       24 |       I e = d;
-                        ^
-    -:25:12-13: Type error: expected I; got D
+    -:24:17-18: Type error: expected ref I; got D
+       24 |       ref I e = d;
+                            ^
+    -:25:12-13: Type error: expected ref I; got D
        25 |       a <- d;
                        ^
-    -:26:14-15: Type error: expected int; got I
+    -:26:14-15: Type error: expected int; got ref I
        26 |       same = a == i;
                          ^
-    -:27:9-17: A class variable cannot hold an interface value.
+    -:27:9-17: A class variable cannot hold an interface reference.
        27 |       C x = C(i);
                     ^^^^^^^^
     -:31:15-16: Type error: expected D; got C
        31 |       D z = D(c);
                           ^
-    -:35:7-12: Use <- to assign to an interface variable.
+    -:35:7-12: Use <- to assign to an interface reference.
        35 |       r = c;
                   ^^^^^
-    -:36:17-25: Initializer must cast an interface to the variable type
+    -:36:17-25: Initializer must cast an interface reference to the variable type
        36 |       interface t = I(c);
                             ^^^^^^^^
+    |}]
+
+let%expect_test "interface types" =
+  v12_test
+    {|
+      interface I { int Area(); };
+      interface J { int Size(); };
+      class Box<T> { public: ref T item; ref T P { get; set; preset {} } };
+      class M { public: ref I P { get; set; preset {} } };
+      DG_Func<ref I, int, void> g_dg;
+      Box<I> g_box;
+      Box<ref I> g_box2;
+      ref array<ref I> F(ref array<ref I> a) { return a; }
+      void f(ref I i) {
+        interface j = J(i);
+        if (interface k = J(i)) {}
+      }
+    |};
+  [%expect {| ok |}];
+  v12_test {|
+      interface I { int Area(); };
+      I g;
+    |};
+  [%expect
+    {|
+    -:3:7-8: The type of an interface reference is ref I.
+        3 |       I g;
+                  ^
+    |}];
+  v12_test
+    {|
+      interface I { int Area(); };
+      void f(array<I> a) {}
+    |};
+  [%expect
+    {|
+    -:3:14-22: The type of an interface reference is ref I.
+        3 |       void f(array<I> a) {}
+                         ^^^^^^^^
+    |}];
+  v12_test
+    {|
+      interface I { int Area(); };
+      class Box<T> { public: T item; };
+      Box<I> g;
+    |};
+  [%expect
+    {|
+    -:3:30-31: The type of an interface reference is ref I.
+        3 |       class Box<T> { public: T item; };
+                                         ^
     |}]
 
 let%expect_test "enum values" =
@@ -2156,10 +2207,10 @@ let%expect_test "NULL" =
     interface I { int Area(); };
     struct S { int n; };
     enum Color { Red };
-    void f(ref S r, I i) {
+    void f(ref S r, ref I i) {
       S a = NULL;
       ref S b = NULL;
-      I j = NULL;
+      ref I j = NULL;
       j <- NULL;
       bool none = Color::Parse(0) === NULL;
       none = i === NULL;

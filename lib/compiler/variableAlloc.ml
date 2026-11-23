@@ -117,7 +117,6 @@ let has_setter (p : property) =
 let rec temporary_type_name = function
   | Array t -> "array<" ^ temporary_type_name t ^ ">"
   | Ref t -> "ref " ^ temporary_type_name t
-  | IFace _ as t -> "ref " ^ jaf_type_to_string t
   | t -> jaf_type_to_string t
 
 (* True if the body of [f] refers to a local variable of a function that

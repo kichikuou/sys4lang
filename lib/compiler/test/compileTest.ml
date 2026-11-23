@@ -3799,8 +3799,8 @@ let%expect_test "interface conversions and casts" =
       int M() { return 1; }
       int P { get; set; }
     };
-    void F(ref C c, I i) {
-      J j = c;
+    void F(ref C c, ref I i) {
+      ref J j = c;
       j <- J(c);
       j <- J(i);
       interface d = C(i);
@@ -3970,11 +3970,11 @@ let%expect_test "?. chains of interfaces" =
     class C implements I {
     public:
       int M() { return 1; }
-      I Self() { return this; }
-      I Item { get; set; }
-      array<I> items;
+      ref I Self() { return this; }
+      ref I Item { get; set; }
+      array<ref I> items;
     };
-    void F(ref C c, I i) {
+    void F(ref C c, ref I i) {
       i?.M();
       c.items[0]?.M();
       C(i)?.M();

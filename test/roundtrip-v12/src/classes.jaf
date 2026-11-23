@@ -81,15 +81,15 @@ class CRect implements IShape, INamed {
 public:
 	int W;
 	int H;
-	IShape Next;
-	array<IShape> Shapes;
+	ref IShape Next;
+	array<ref IShape> Shapes;
 
 	string Name { get; }
 	int Size { get; set; }
 
 	int Area();
 	string Label();
-	IShape Self();
+	ref IShape Self();
 	static int Twice(int n);
 };
 

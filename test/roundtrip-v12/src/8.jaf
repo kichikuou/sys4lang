@@ -13,7 +13,7 @@ string CRect::Label()
 	return "rect";
 }
 
-IShape CRect::Self()
+ref IShape CRect::Self()
 {
 	return IShape(this);
 }
@@ -33,10 +33,10 @@ string CCircle::Name::get()
 	return "circle";
 }
 
-int Shapes(ref CRect r, IShape s)
+int Shapes(ref CRect r, ref IShape s)
 {
-	IShape t = r;
-	IShape u;
+	ref IShape t = r;
+	ref IShape u;
 	u <- s;
 	r.Next <- t;
 	r.Shapes.PushBack(r);
@@ -55,7 +55,7 @@ int Shapes(ref CRect r, IShape s)
 		total += c.R;
 	}
 	c <- NULL;
-	INamed n = INamed(s);
+	ref INamed n = INamed(s);
 	string label = n?.Label() ?? "";
 	if (interface q = CRect(s)) {
 		total += q.W;

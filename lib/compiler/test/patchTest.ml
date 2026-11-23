@@ -1416,7 +1416,7 @@ class C implements I { public: int A(); int A2(); int B(); };
 int C::A() { return 1; }
 int C::A2() { return 1; }
 int C::B() { return 2; }
-int f(I i) { return 0; }
+int f(ref I i) { return 0; }
 |}
   in
   List.iter [ "I"; "C" ] ~f:(fun c ->
@@ -1432,7 +1432,7 @@ class C implements I { public: int A(); int B(); int D(); };
 int C::A() { return 1; }
 int C::B() { return 2; }
 int C::D() { return 3; }
-int f(I i) { %s }
+int f(ref I i) { %s }
 |}
     interface body
 
@@ -1514,7 +1514,7 @@ interface J { int B(); };
 class C implements %s { public: int A(); int B(); };
 int C::A() { return 1; }
 int C::B() { return 2; }
-int f(J j) { return 0; }
+int f(ref J j) { return 0; }
 |}
       implements
   in

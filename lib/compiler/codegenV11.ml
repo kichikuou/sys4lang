@@ -389,7 +389,7 @@ class jaf_compiler ctx debug_info =
       | IFace (iface, _) ->
           self#compile_value obj;
           self#compile_virtual_method iface f node
-      | _ -> compiler_bug "not an interface value" node
+      | _ -> compiler_bug "not an interface reference" node
 
     (* The object of the interface value of [e]: the first slot of a
        variable, or the first word of a value. *)
@@ -528,7 +528,9 @@ class jaf_compiler ctx debug_info =
               self#compile_lvalue a;
               self#write_instruction1 PUSH
                 (self#interface_offset name i (Some node))
-          | _ -> compiler_bug "invalid conversion to an interface" (Some node))
+          | _ ->
+              compiler_bug "invalid conversion to an interface reference"
+                (Some node))
       | Call (callee, args, call_type) ->
           self#compile_call e callee args call_type
       | DummyRef (v, a) ->
@@ -788,7 +790,9 @@ class jaf_compiler ctx debug_info =
             let s =
               match t with
               | Struct (_, s) | IFace (_, s) -> s
-              | _ -> compiler_bug "invalid cast of an interface" (Some node)
+              | _ ->
+                  compiler_bug "invalid cast of an interface reference"
+                    (Some node)
             in
             self#compile_interface_cast s a;
             check ~pops:2 ~head:(fun () ->
@@ -1439,7 +1443,8 @@ class jaf_compiler ctx debug_info =
             | PlusAssign -> DG_PLUSA
             | _ -> DG_MINUSA)
             ~rhs:self#compile_delegate_value
-      | IFace _, _ -> compiler_bug "assignment to an interface" (Some node)
+      | IFace _, _ ->
+          compiler_bug "assignment to an interface reference" (Some node)
       | t, op -> (
           let t = match t with EnumType _ -> Jaf.Int | t -> t in
           match Opcodes.assign op t with
@@ -1500,7 +1505,8 @@ class jaf_compiler ctx debug_info =
     (* The value of an assignment to [p], which the set accessor takes. *)
     method private compile_setter_value (p : property) (rhs : expression) node =
       match setter_type p node with
-      | IFace _ -> compiler_bug "= to an interface property" (Some node)
+      | IFace _ ->
+          compiler_bug "= to an interface reference property" (Some node)
       | Ref t when is_v12 -> (
           (* The set accessor takes a copy of the object. *)
           match t with

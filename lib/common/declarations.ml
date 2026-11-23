@@ -24,41 +24,35 @@ open CompileError
 (* The type as it is written in the source. The declarations of a function are
    compared in this form, because registration can precede or follow the
    resolution of the other declaration. A name with type arguments is the name
-   of the instance. "ref I" and "I" are the same type if I is an interface. *)
-let rec source_type ctx = function
+   of the instance. The type of an interface value is written "ref I". *)
+let rec source_type = function
   | Struct (name, _)
-  | IFace (name, _)
   | EnumType (name, _)
   | FuncType (Some (name, _))
   | Delegate (Some (name, _)) ->
       Unresolved name
+  | IFace (name, _) -> Ref (Unresolved name)
   | IMainSystem -> Unresolved "IMainSystem"
   | UnresolvedGeneric (name, args) ->
       Unresolved (Template.instance_name name args)
-  | Ref t -> (
-      match source_type ctx t with
-      | Unresolved name as t
-        when Option.exists (Hashtbl.find ctx.structs name) ~f:(fun s ->
-                 s.is_interface) ->
-          t
-      | t -> Ref t)
-  | Array t -> Array (source_type ctx t)
-  | VarRef t -> VarRef (source_type ctx t)
-  | Option t -> Option (source_type ctx t)
+  | Ref t -> Ref (source_type t)
+  | Array t -> Array (source_type t)
+  | VarRef t -> VarRef (source_type t)
+  | Option t -> Option (source_type t)
   | t -> t
 
-let same_signature ctx (a : fundecl) (b : fundecl) =
+let same_signature (a : fundecl) (b : fundecl) =
   let source_ft f =
     let params, return = ft_of_fundecl f in
-    (List.map params ~f:(source_type ctx), source_type ctx return)
+    (List.map params ~f:source_type, source_type return)
   in
   ft_compatible (source_ft a) (source_ft b)
 
 (* True if [a] and [b] have the same parameter types, when "ref" is removed
    from the parameter types. *)
-let same_params_except_ref ctx (a : fundecl) (b : fundecl) =
+let same_params_except_ref (a : fundecl) (b : fundecl) =
   let source_params (f : fundecl) =
-    List.map f.params ~f:(fun p -> strip_ref (source_type ctx p.type_spec.ty))
+    List.map f.params ~f:(fun p -> strip_ref (source_type p.type_spec.ty))
   in
   List.equal jaf_type_equal (source_params a) (source_params b)
 
@@ -114,8 +108,8 @@ let add_function table name ~same ~same_params_except_ref ~can_overload
 
 (* Registers [f]. Functions of the same name are overloads in AIN v11+. *)
 let register_function ?(can_overload = true) ctx (f : fundecl) =
-  add_function ctx.functions (mangled_name f) ~same:(same_signature ctx)
-    ~same_params_except_ref:(same_params_except_ref ctx)
+  add_function ctx.functions (mangled_name f) ~same:same_signature
+    ~same_params_except_ref
     ~can_overload:(can_overload && ctx.version >= 1100)
     f
 
@@ -518,7 +512,7 @@ let register ctx decls = List.filter_map decls ~f:(register_declaration ctx)
 (* Identifies a function among declarations that are not registered: the class
    that declares it, its name in the class, and, in AIN v11+, where the
    functions of a name are overloads, the types of its parameters as the source
-   writes them. "ref I" is "I" if I is an interface. A method that is defined
+   writes them. A method that is defined
    outside of its class has the key of its declaration in the class. The name
    of an accessor is "P::get" and so on.
 
@@ -536,29 +530,13 @@ type function_key = {
    with their keys, in the order of the declaration. The declarations must not
    be registered. *)
 let function_keys ctx decls =
-  let classes, interfaces =
-    List.partition_map decls ~f:(function
-      | StructDef s -> First (Some s.name)
-      | InterfaceDef i -> Second i.name
-      | _ -> First None)
-  in
-  let interfaces = Hash_set.of_list (module String) interfaces in
   let classes =
     Hash_set.of_list
       (module String)
-      (List.filter_opt classes @ Hash_set.to_list interfaces)
-  in
-  let rec source_type = function
-    | Ref t -> (
-        match source_type t with
-        | Unresolved name as t when Hash_set.mem interfaces name -> t
-        | t -> Ref t)
-    | UnresolvedGeneric (name, args) ->
-        UnresolvedGeneric (name, List.map args ~f:source_type)
-    | Array t -> Array (source_type t)
-    | VarRef t -> VarRef (source_type t)
-    | Option t -> Option (source_type t)
-    | t -> t
+      (List.filter_map decls ~f:(function
+        | StructDef s -> Some s.name
+        | InterfaceDef i -> Some i.name
+        | _ -> None))
   in
   let key ?(type_params = []) class_name name (f : fundecl) =
     let positions =
@@ -569,7 +547,7 @@ let function_keys ctx decls =
       if ctx.version >= 1100 then
         Some
           (List.map f.params ~f:(fun p ->
-               source_type (Template.subst_type positions p.type_spec.ty)))
+               Template.subst_type positions p.type_spec.ty))
       else None
     in
     let is_template = not (List.is_empty type_params) in
@@ -776,18 +754,54 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
         Queue.enqueue ctx.templates.pending decls);
       instance
 
-    method! visit_type_specifier ts =
-      let rec resolve t =
+    (* The type of an interface value is "ref I". The name of an interface
+       stands alone where [name_only] is true, and as the element of
+       varref<T>. *)
+    method private resolve_type_specifier ~name_only ts =
+      let rec resolve ~name_only t =
         match t with
-        | Unresolved t -> self#resolve_type t (ASTType ts)
+        | Unresolved name -> (
+            match self#resolve_type name (ASTType ts) with
+            | IFace _ when not name_only ->
+                compile_error
+                  (Printf.sprintf
+                     "The type of an interface reference is ref %s." name)
+                  (ASTType ts)
+            | t -> t)
         | UnresolvedGeneric (name, args) ->
             self#resolve_type (self#instance name args ts) (ASTType ts)
-        | Ref t -> ( match resolve t with IFace _ as t -> t | t -> Ref t)
-        | Array t -> Array (resolve t)
-        | VarRef t -> VarRef (resolve t)
+        | Ref t -> (
+            match resolve ~name_only:true t with
+            | IFace _ as t -> t
+            | t -> Ref t)
+        | Array t -> Array (resolve ~name_only:false t)
+        | VarRef t -> VarRef (resolve ~name_only:true t)
         | _ -> t
       in
-      ts.ty <- resolve ts.ty
+      ts.ty <- resolve ~name_only ts.ty
+
+    method! visit_type_specifier ts =
+      self#resolve_type_specifier ~name_only:false ts
+
+    (* The implements list names interfaces. *)
+    method! visit_declaration d =
+      (match d with
+      | StructDef s ->
+          List.iter s.interfaces
+            ~f:(self#resolve_type_specifier ~name_only:true)
+      | _ -> ());
+      super#visit_declaration d
+
+    (* "interface x = T(e)" names the class or the interface T. *)
+    method! visit_vardecls ds =
+      if List.exists ds.vars ~f:(fun v -> v.is_interface_decl) then
+        self#resolve_type_specifier ~name_only:true ds.typespec;
+      super#visit_vardecls ds
+
+    method! visit_variable v =
+      if v.is_interface_decl then
+        self#resolve_type_specifier ~name_only:true v.type_spec;
+      super#visit_variable v
 
     (* The type arguments of a function template or a method template stay
        as the source writes them. Type analysis makes the instance from

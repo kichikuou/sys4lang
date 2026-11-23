@@ -244,7 +244,7 @@ let%expect_test "hover and definition of AIN v12 syntax" =
     9:17: float Rate { get; set; } / line 9
     9:22: float Rate { get; set; } / line 9
     16:20: Color::Green = 5 / line 0
-    19:6: interface IShape / line 1
+    19:10: interface IShape / line 1
     21:14: int Area(); / line 1
     23:14: int / line 7
     25:6: class Box<int> / line 2
@@ -265,7 +265,7 @@ let%expect_test "references of AIN v12 symbols" =
   let path = testdir_path [ "src"; "v12.jaf" ] in
   load_jaf proj path |> ignore;
   List.iter
-    [ (16, 20); (23, 14); (19, 4); (21, 14) ]
+    [ (16, 20); (23, 14); (19, 8); (21, 14) ]
     ~f:(fun (line, character) ->
       let pos = Lsp.Types.Position.create ~line ~character in
       Stdio.printf "%d:%d:" line character;
@@ -282,6 +282,6 @@ let%expect_test "references of AIN v12 symbols" =
     {|
     16:20: 16:14-26
     23:14: 7:4-35 23:12-19
-    19:4: 1:0-33 3:22-28 19:4-10
+    19:8: 1:0-33 3:22-28 19:4-14
     21:14: 1:19-30 21:12-18
     |}]

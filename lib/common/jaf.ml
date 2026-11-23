@@ -79,7 +79,8 @@ type jaf_type =
   | Float
   | String
   | Struct of string * int
-  (* An interface value refers to an object. "ref I" is the same type. *)
+  (* An interface value refers to an object. The source writes its type
+     "ref I". *)
   | IFace of string * int
   | EnumType of string * int
   (* A value that can be absent: the result of an enum's Parse function. *)
@@ -936,11 +937,11 @@ let rec jaf_type_to_string = function
   | Float -> "float"
   | String -> "string"
   | Struct (s, _)
-  | IFace (s, _)
   | EnumType (s, _)
   | FuncType (Some (s, _))
   | Delegate (Some (s, _)) ->
       s
+  | IFace (s, _) -> "ref " ^ s
   | Option t -> "option<" ^ jaf_type_to_string t ^ ">"
   | FuncType None -> "unknown_functype"
   | Delegate None -> "unknown_delegate"

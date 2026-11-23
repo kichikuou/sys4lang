@@ -294,9 +294,10 @@ let rec pr_plain_type out = function
   | Bool -> print_string out "bool"
   | LongInt -> print_string out "lint"
   | Void -> print_string out "void"
-  | Struct n | IFace n ->
+  | Struct n ->
       print_string out
         (if n < 0 then "struct" else plain_name Ain.ain.strt.(n).name)
+  | IFace n -> bprintf out "ref %s" (plain_name Ain.ain.strt.(n).name)
   | Array Any -> print_string out "array"
   | Array t when Ain.ain.vers >= 11 ->
       let elem = Buffer.create 16 in
@@ -311,9 +312,10 @@ let rec pr_plain_type out = function
       let base, rank = Type.array_base_and_rank t in
       pr_plain_type out base;
       pr_array_rank out rank
-  | Ref t | VarRef t ->
+  | Ref t ->
       print_string out "ref ";
       pr_plain_type out t
+  | VarRef t -> bprintf out "%a&" pr_plain_type t
   | IMainSystem -> print_string out "IMainSystem"
   | FuncType ftv -> (
       match Type.TypeVar.get_value ftv with

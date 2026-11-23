@@ -436,7 +436,7 @@ let%expect_test "class converts to an interface of another document" =
   let ctx = Jaf.create_context (Ain.create 12 0) in
   let iface = "interface I { void F(); };" in
   let cls = "class C implements I { public: void F() {} };" in
-  let user = "void test() { C c; I i = c; }" in
+  let user = "void test() { C c; ref I i = c; }" in
   let iface_doc = Document.create ctx ~fname:"i.jaf" iface in
   let cls_doc = Document.create ctx ~fname:"c.jaf" cls in
   let user_doc = Document.create ctx ~fname:"user.jaf" user in

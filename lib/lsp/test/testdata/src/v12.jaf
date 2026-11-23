@@ -17,8 +17,8 @@ void test() {
     Color c = Color::Green;
     /*              ^v */
     Rect r;
-    IShape s = r;
-    /*^v */
+    ref IShape s = r;
+        /*^v */
     int a = s.Area();
     /*        ^v */
     int w = r.Width;

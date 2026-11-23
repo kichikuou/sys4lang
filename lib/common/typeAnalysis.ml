@@ -527,7 +527,7 @@ class type_analyze_visitor ctx =
                   | CapturedVariable (_, { is_interface_decl = true; _ }) ) );
             _;
           } ) ->
-          compile_error "Use <- to assign to an interface variable." node
+          compile_error "Use <- to assign to an interface reference." node
       | _ -> ());
       match target.node with
       | Member (_, _, ClassProperty p) ->
@@ -1150,7 +1150,8 @@ class type_analyze_visitor ctx =
       match (var.initval, var.type_spec.ty) with
       | _ when var.is_interface_decl -> self#check_interface_decl var
       | Some expr, Struct _ when is_class_cast expr ->
-          compile_error "A class variable cannot hold an interface value." node
+          compile_error "A class variable cannot hold an interface reference."
+            node
       | Some expr, Ref (Array _ as ty) when is_array_literal expr ->
           check_array_literal ctx node ty expr
       | Some expr, Ref ty ->
@@ -1176,7 +1177,8 @@ class type_analyze_visitor ctx =
           ()
       | _ ->
           compile_error
-            "Initializer must cast an interface to the variable type" node
+            "Initializer must cast an interface reference to the variable type"
+            node
 
     (* The initializer of a member variable in its declaration is checked in
        the environment of a method of the class. *)
