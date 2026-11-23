@@ -264,7 +264,7 @@ let%expect_test "global declaration replaces a predefined constant" =
           array_dim = [];
           is_const = true;
           name2 = None;
-          is_interface_decl = false;
+          is_cast_var = false;
           is_private = false;
           kind = GlobalVar;
           type_spec = { ty = Bool; location = dummy_location };

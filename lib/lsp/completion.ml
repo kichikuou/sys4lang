@@ -704,7 +704,7 @@ let assert_fundecl : Jaf.fundecl =
       array_dim = [];
       is_const = false;
       name2 = None;
-      is_interface_decl = false;
+      is_cast_var = false;
       is_private = false;
       kind = Parameter;
       type_spec = { ty = Int; location = Jaf.dummy_location };

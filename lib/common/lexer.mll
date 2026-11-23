@@ -110,6 +110,8 @@ let () =
             [ "static",       STATIC;
               "interface",    INTERFACE;
               "implements",   IMPLEMENTS;
+              "is",           IS;
+              "var",          VAR;
             ]
 
 (* The lexical rules that depend on the AIN version. *)

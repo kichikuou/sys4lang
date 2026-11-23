@@ -650,9 +650,11 @@ let recover_null_conditional_assignment stmt =
           Expression e
       | stmt -> stmt)
 
-(* Rewrites if ((x <- T(e)) !== NULL) to if (interface x = T(e)), and
-   if ((x <- T(e)) === NULL) to T x = T(e); if (x === NULL), when the cast is
-   the first appearance of x. A later declaration of x becomes an
+(* Rewrites if ((x <- T(e)) !== NULL) to if (e is T x), and
+   if ((x <- T(e)) === NULL) S to if (!(e is T x)) S, when the cast is the
+   first appearance of x. The second form must be a statement of a block and
+   have no else clause; otherwise the declaration of x with the initializer
+   T(e) precedes if (x === NULL). A later declaration of x becomes an
    assignment. *)
 let recover_condition_declarations stmt =
   if Ain.ain.vers < 12 then stmt
@@ -684,16 +686,27 @@ let recover_condition_declarations stmt =
       match s.txt with
       | IfElse (e, s1, s2) -> (
           match cast_condition e with
-          | Some (false, v, cast) when is_target v ->
-              let test = BinaryOp (R_EQUALE, Load (Var (LocalPage, v)), Null) in
-              [
-                { s with txt = IfElse (test, s1, s2) };
-                {
-                  txt = VarDecl (v, Some (ASSIGN, cast));
-                  addr = s.addr;
-                  end_addr = s.addr;
-                };
-              ]
+          | Some (false, v, cast) when is_target v -> (
+              match s2.txt with
+              | Block [] ->
+                  [
+                    {
+                      s with
+                      txt = IfElse (UnaryOp (NOT, CondDecl (v, cast)), s1, s2);
+                    };
+                  ]
+              | _ ->
+                  let test =
+                    BinaryOp (R_EQUALE, Load (Var (LocalPage, v)), Null)
+                  in
+                  [
+                    { s with txt = IfElse (test, s1, s2) };
+                    {
+                      txt = VarDecl (v, Some (ASSIGN, cast));
+                      addr = s.addr;
+                      end_addr = s.addr;
+                    };
+                  ])
           | _ -> [ s ])
       | _ -> [ s ]
     in

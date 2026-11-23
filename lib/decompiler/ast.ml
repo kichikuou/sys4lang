@@ -88,8 +88,8 @@ and expr =
   | InterfaceCast of int * expr
   (* E(e): the cast of an integer to the enum E *)
   | EnumCast of int * expr
-  (* The declaration in the condition of an if-statement:
-     if (interface x = T(e)) *)
+  (* The condition of an if-statement: e is T x, where the expression is the
+     cast T(e) *)
   | CondDecl of Ain.Variable.t * expr
 [@@deriving show { with_path = false }]
 

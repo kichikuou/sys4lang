@@ -51,3 +51,11 @@ void test2(ref Panel p, array<int> a) {
     int m = p?.n ?? Panel::Make();
     /*         ^v          ^v */
 }
+void test3(ref IShape s) {
+    if (s is Rect q) { q.w = 1; }
+    /*  ^v   ^v   ^v   ^v */
+    if (!(s is Rect t)) return;
+    var u = Rect(s);
+    int n = t.w + u.w;
+    /*      ^v    ^v */
+}

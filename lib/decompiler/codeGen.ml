@@ -569,9 +569,13 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           bprintf out "%a(%a)" self#pr_type (Struct sno) (self#pr_expr 0) expr
       | EnumCast (enum, expr) ->
           bprintf out "%a(%a)" self#pr_type (Enum enum) (self#pr_expr 0) expr
-      | CondDecl (v, expr) ->
-          bprintf out "interface %s = %a" (variable_name v) (self#pr_expr 0)
-            expr
+      | CondDecl (v, InterfaceCast (sno, expr)) ->
+          let op_prec = prec_value PREC_ORDER in
+          open_paren prec op_prec out;
+          bprintf out "%a is %a %s"
+            (self#pr_expr (op_prec + 1))
+            expr self#pr_type (Struct sno) (variable_name v);
+          close_paren prec op_prec out
       | e ->
           eprintf "%s\n" (show_expr e);
           failwith "pr_expr: not implemented"
@@ -651,7 +655,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       | Ref (IFace s) when List.is_empty Ain.ain.strt.(s).implementers ->
           (* A variable that refers to an object of a class through an
              interface. *)
-          bprintf out "interface %s" (variable_name v)
+          bprintf out "var %s" (variable_name v)
       | _ -> self#pr_vardecl out v
 
     method private pr_param out (arg : Ain.Variable.t) =

@@ -31,7 +31,7 @@ let make_params (params : (string * jaf_type) list) defaults =
         array_dim = [];
         is_const = false;
         name2 = None;
-        is_interface_decl = false;
+        is_cast_var = false;
         is_private = false;
         kind = Parameter;
         type_spec = { ty = t; location = dummy_location };

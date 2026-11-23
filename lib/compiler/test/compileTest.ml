@@ -3786,6 +3786,52 @@ let interface_hlls =
        int Numof(ref array<hll_param> self);" );
   ]
 
+let%expect_test "negated is pattern" =
+  compile_test ~ain_version:(12, 0) ~hlls:interface_hlls
+    ~print:(print_function "F")
+    {|
+    interface I { int M(); };
+    class C implements I { public: int M() { return 1; } };
+    int F(ref I i) {
+      if (!(i is C c)) return 0;
+      return c.M();
+    }
+  |};
+  [%expect
+    {|
+    022: FUNC F
+    028: PUSHLOCALPAGE
+    030: PUSH 0
+    036: REF
+    038: X_ICAST struct(1)
+    044: POP
+    046: PUSHLOCALPAGE
+    048: DUP_X2
+    050: POP
+    052: PUSH 2
+    058: DUP_X2
+    060: POP
+    062: R_ASSIGN
+    064: POP
+    066: DUP
+    068: SP_INC
+    070: PUSH -1
+    076: NOTE
+    078: IFNZ 92
+    084: PUSH 0
+    090: RETURN
+    092: PUSHLOCALPAGE
+    094: PUSH 2
+    100: REFREF
+    102: POP
+    104: PUSH 2
+    110: CALLMETHOD 0
+    116: RETURN
+    118: PUSH 0
+    124: RETURN
+    126: ENDFUNC F
+    |}]
+
 let%expect_test "interface conversions and casts" =
   compile_test ~ain_version:(12, 0) ~hlls:interface_hlls
     ~print:(fun ain ->
@@ -3803,7 +3849,7 @@ let%expect_test "interface conversions and casts" =
       ref J j = c;
       j <- J(c);
       j <- J(i);
-      interface d = C(i);
+      var d = C(i);
       d.M();
       ref C e = C(i);
       i.M();

@@ -359,7 +359,7 @@ let generated_declaration loc name return params =
             initval = None;
             index = None;
             name2 = None;
-            is_interface_decl = false;
+            is_cast_var = false;
           });
     body = None;
     is_label = false;
@@ -792,14 +792,14 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
       | _ -> ());
       super#visit_declaration d
 
-    (* "interface x = T(e)" names the class or the interface T. *)
+    (* "var x = T(e)" and "e is T x" name the class or the interface T. *)
     method! visit_vardecls ds =
-      if List.exists ds.vars ~f:(fun v -> v.is_interface_decl) then
+      if List.exists ds.vars ~f:(fun v -> v.is_cast_var) then
         self#resolve_type_specifier ~name_only:true ds.typespec;
       super#visit_vardecls ds
 
     method! visit_variable v =
-      if v.is_interface_decl then
+      if v.is_cast_var then
         self#resolve_type_specifier ~name_only:true v.type_spec;
       super#visit_variable v
 

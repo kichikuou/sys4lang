@@ -1908,13 +1908,16 @@ let%expect_test "interface values" =
       ref J j = J(i);
       ref I k = I(c);
       D z = D(c);
-      interface r = C(i);
+      var r = C(i);
       r.w = 1;
       r <- c;
       r = c;
-      interface t = I(c);
-      interface u = J(i);
-      if (interface v = C(i)) { v.w = 2; }
+      var t = I(c);
+      var u = J(i);
+      if (i is C v) { v.w = 2; }
+      if (!(i is C p)) return;
+      p.w = 4;
+      if (c is I q) {}
       if (C(i) !== NULL) {}
       C(i)?.w = 3;
     }
@@ -1951,9 +1954,67 @@ let%expect_test "interface values" =
     -:35:7-12: Use <- to assign to an interface reference.
        35 |       r = c;
                   ^^^^^
-    -:36:17-25: Initializer must cast an interface reference to the variable type
-       36 |       interface t = I(c);
-                            ^^^^^^^^
+    -:36:17-18: The value cast to I must be an interface reference.
+       36 |       var t = I(c);
+                            ^
+    -:41:11-12: The value cast to I must be an interface reference.
+       41 |       if (c is I q) {}
+                      ^
+    |}]
+
+let%expect_test "var declarations and is patterns" =
+  v12_test
+    {|
+    interface I { int Area(); };
+    class C implements I { public: int w; int Area() { return w; } };
+    void f(ref I i) {
+      if (i is C x) {} else { x.w = 1; }
+      if (!(i is C y)) { y.w = 2; return; }
+      y.w = 3;
+    }
+  |};
+  [%expect
+    {|
+    -:5:31-32: Undefined variable: x
+        5 |       if (i is C x) {} else { x.w = 1; }
+                                          ^
+    |}];
+  v12_test
+    {|
+    interface I { int Area(); };
+    class C implements I { public: int Area() { return 1; } };
+    void f(ref C c) { var a = c; }
+  |};
+  [%expect
+    {|
+    -:4:31-32: The initializer of var a must be a cast T(e).
+        4 |     void f(ref C c) { var a = c; }
+                                          ^
+    |}];
+  v12_test
+    {|
+    interface I { int Area(); };
+    class C implements I { public: int Area() { return 1; } };
+    void f(ref I i) { if (!(i is C c)) return; else {} }
+  |};
+  [%expect
+    {|
+    -:4:48-52: if (!(e is T x)) cannot have an else clause.
+        4 |     void f(ref I i) { if (!(i is C c)) return; else {} }
+                                                           ^^^^
+    |}];
+  v12_test
+    {|
+    interface I { int Area(); };
+    class C implements I { public: int Area() { return 1; } };
+    delegate ref C Maker(ref I i);
+    void f(ref I i, Maker C) { if (i is C c) {} }
+  |};
+  [%expect
+    {|
+    -:5:43-44: C is the name of a value, not a type to cast to.
+        5 |     void f(ref I i, Maker C) { if (i is C c) {} }
+                                                      ^
     |}]
 
 let%expect_test "interface types" =
@@ -1968,8 +2029,10 @@ let%expect_test "interface types" =
       Box<ref I> g_box2;
       ref array<ref I> F(ref array<ref I> a) { return a; }
       void f(ref I i) {
-        interface j = J(i);
-        if (interface k = J(i)) {}
+        var j = J(i);
+        if (i is J k) {}
+        if (!(i is J m)) return;
+        m.Size();
       }
     |};
   [%expect {| ok |}];

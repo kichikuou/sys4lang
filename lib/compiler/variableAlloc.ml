@@ -73,7 +73,7 @@ let local_variable ?(location = dummy_location) name ty =
     array_dim = [];
     is_const = false;
     name2 = None;
-    is_interface_decl = false;
+    is_cast_var = false;
     is_private = false;
     kind = LocalVar;
     type_spec = { ty; location };
@@ -144,11 +144,11 @@ let is_closure (f : fundecl) =
   List.iter (Option.value f.body ~default:[]) ~f:visitor#visit_statement;
   visitor#found
 
-(* The AIN type of a local variable. A variable declared by "interface x =
-   C(e)" holds an interface value. *)
+(* The AIN type of a local variable. The variable of "var x = C(e)" or
+   "e is C x" holds an interface value. *)
 let ain_variable_type (v : variable) =
   match v.type_spec.ty with
-  | Struct (_, s) when v.is_interface_decl -> Ain.Type.IFace s
+  | Struct (_, s) when v.is_cast_var -> Ain.Type.IFace s
   | t -> jaf_to_ain_type t
 
 class variable_alloc_visitor ctx =

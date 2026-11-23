@@ -49,7 +49,7 @@ let vardecl ?name2 kind is_const type_spec vi =
     initval = vi.initval;
     index = None;
     name2;
-    is_interface_decl = false;
+    is_cast_var = false;
   }
 
 let vardecls ?name2 kind is_const type_spec var_list =
@@ -150,22 +150,37 @@ let null_cond loc root f =
   make_expr ~loc
     (NullCond (root, make_expr ~loc (f (make_expr ~loc:root.loc ChainRoot))))
 
-(* The variable of "interface name = T(e)". Its type specifier is T, at the
-   location of the keyword. *)
-let interface_var keyword_loc name loc (init : expression) =
+(* A variable that holds the cast T(e) of an interface reference: the
+   variable of "var name = T(e)" or of "e is T name". Its type specifier is T,
+   at [type_loc]. *)
+let cast_var type_loc t name loc (init : expression) =
+  let v =
+    vardecl LocalVar false
+      { ty = Unresolved t; location = type_loc }
+      { name; loc; dims = []; initval = Some init }
+  in
+  { v with is_cast_var = true }
+
+(* The variable of "var name = T(e)". *)
+let var_decl keyword_loc name loc (init : expression) =
   match init.node with
   | Call ({ node = Ident (t, _); _ }, [ Some _ ], _) ->
-      let v =
-        vardecl LocalVar false
-          { ty = Unresolved t; location = keyword_loc }
-          { name; loc; dims = []; initval = Some init }
-      in
-      { v with is_interface_decl = true }
+      cast_var keyword_loc t name loc init
   | _ ->
       CompileError.raise
-        (Printf.sprintf "The initializer of interface %s must be a cast T(e)."
-           name)
+        (Printf.sprintf "The initializer of var %s must be a cast T(e)." name)
         init.loc
+
+(* The condition "e is T name". Its variable holds the cast T(e). *)
+let is_pattern loc (e : expression) t t_loc name name_loc =
+  let cast =
+    make_expr ~loc:(fst e.loc, snd t_loc)
+      (Call
+         ( make_expr ~loc:t_loc (Ident (t, UnresolvedIdent)),
+           [ Some e ],
+           UnresolvedCall ))
+  in
+  make_expr ~loc (CondDecl (cast_var t_loc t name name_loc cast))
 
 let foreach_var loc name =
   vardecl LocalVar false
@@ -302,7 +317,7 @@ let interface_property loc ~is_event type_spec name accessors =
 %token CONST REF ARRAY FUNCTYPE DELEGATE STRUCT CLASS PRIVATE PUBLIC ENUM
 %token FILE_MACRO LINE_MACRO DATE_MACRO TIME_MACRO GLOBALGROUP UNKNOWN_FUNCTYPE
 %token UNKNOWN_DELEGATE
-%token FOREACH FOREACH_R EVENT STATIC INTERFACE IMPLEMENTS
+%token FOREACH FOREACH_R EVENT STATIC INTERFACE IMPLEMENTS IS VAR
 /* an identifier and the '<' that immediately follows it */
 %token <string> GENERIC_IDENTIFIER
 
@@ -446,7 +461,7 @@ unary_expression
   | unary_operator unary_expression { make_expr ~loc:$sloc (Unary ($1, $2)) }
   ;
 
-unary_operator
+%inline unary_operator
   : PLUS { UPlus }
   | MINUS { UMinus }
   | BITNOT { BitNot }
@@ -595,8 +610,8 @@ switch_statement
 
 declaration_statement
   : declaration(IDENTIFIER) { Declarations $1 }
-  | INTERFACE IDENTIFIER ASSIGN assign_expression SEMICOLON
-    { let var = interface_var $loc($1) $2 ($startpos($2), $endpos($4)) $4 in
+  | VAR IDENTIFIER ASSIGN assign_expression SEMICOLON
+    { let var = var_decl $loc($1) $2 ($startpos($2), $endpos($4)) $4 in
       Declarations { decl_loc = $sloc; typespec = var.type_spec; is_const_decls = false; vars = [ var ] } }
 
 label_statement
@@ -622,17 +637,26 @@ selection_statement
     { If ($3, $5, stmt ($endpos, $endpos) EmptyStatement) }
   | IF LPAREN expression RPAREN statement ELSE statement
     { If ($3, $5, $7) }
-  | IF LPAREN condition_declaration RPAREN statement %prec IFX
+  | IF LPAREN is_pattern RPAREN statement %prec IFX
     { If ($3, $5, stmt ($endpos, $endpos) EmptyStatement) }
-  | IF LPAREN condition_declaration RPAREN statement ELSE statement
+  | IF LPAREN is_pattern RPAREN statement ELSE statement
     { If ($3, $5, $7) }
+  | IF LPAREN negated_is_pattern RPAREN statement %prec IFX
+    { If ($3, $5, stmt ($endpos, $endpos) EmptyStatement) }
+  | IF LPAREN negated_is_pattern RPAREN statement ELSE statement
+    { CompileError.raise "if (!(e is T x)) cannot have an else clause." $loc($6) }
   | SWITCH LPAREN expression RPAREN LBRACE statement+ RBRACE
     { Switch ($3, $6) }
   ;
 
-condition_declaration
-  : INTERFACE IDENTIFIER ASSIGN assign_expression
-    { make_expr ~loc:$sloc (CondDecl (interface_var $loc($1) $2 ($startpos($2), $endpos) $4)) }
+is_pattern
+  : shift_expression IS qualified_name IDENTIFIER
+    { is_pattern $sloc $1 $3 $loc($3) $4 $loc($4) }
+  ;
+
+negated_is_pattern
+  : LOGNOT LPAREN is_pattern RPAREN
+    { make_expr ~loc:$sloc (Unary (LogNot, $3)) }
   ;
 
 iteration_statement

@@ -221,8 +221,8 @@ and ast_expression =
   | ArrayLiteral of expression list
   (* A name or a member access with type arguments. *)
   | Generic of expression * type_specifier list
-  (* The declaration "interface x = T(e)" as the condition of an if
-     statement. *)
+  (* The condition "e is T x" of an if statement. The initializer of the
+     variable x is the cast T(e). *)
   | CondDecl of variable
 
 and statement = {
@@ -277,8 +277,8 @@ and variable = {
   mutable index : int option;
   (* The value of the attribute name2. *)
   name2 : string option;
-  (* True for a variable declared by "interface x = T(e)". *)
-  is_interface_decl : bool;
+  (* True for the variable of "var x = T(e)" and of "e is T x". *)
+  is_cast_var : bool;
 }
 
 and vardecls = {
@@ -384,17 +384,17 @@ let is_two_slot_type = function
 
 (* The number of slots of a variable in a page. *)
 let variable_slots (v : variable) =
-  if v.is_interface_decl || is_two_slot_type v.type_spec.ty then 2 else 1
+  if v.is_cast_var || is_two_slot_type v.type_spec.ty then 2 else 1
 
 (* The type of the variable as an expression. The element variable of a
    foreach statement and the parameter of a hook have the type varref<T>, and
-   refer to a value of the type T. A variable declared by "interface x = C(e)"
-   refers to an object of the class C. *)
+   refer to a value of the type T. The variable of "var x = C(e)" or
+   "e is C x" refers to an object of the class C. *)
 let variable_value_type (v : variable) =
   match v.type_spec.ty with
   | VarRef ((Ref _ | IFace _) as t) -> t
   | VarRef t -> Ref t
-  | Struct _ as t when v.is_interface_decl -> Ref t
+  | Struct _ as t when v.is_cast_var -> Ref t
   | t -> t
 
 (* The AIN name of the method [name] of the class [class_name]. *)
@@ -771,6 +771,16 @@ class ivisitor =
           self#visit_statement cons;
           self#env#pop;
           self#visit_statement alt
+      | If
+          ( ({ node = Unary (LogNot, { node = CondDecl v; _ }); _ } as test),
+            cons,
+            alt ) ->
+          (* The scope of the variable is the rest of the enclosing block,
+             from the statement. *)
+          self#visit_expression test;
+          self#env#push_var v;
+          self#visit_statement cons;
+          self#visit_statement alt
       | If (test, cons, alt) ->
           self#visit_expression test;
           self#visit_statement cons;
@@ -1011,9 +1021,13 @@ let rec expr_to_string (e : expression) =
       sprintf "%s<%s>" (expr_to_string e)
         (String.concat ~sep:", "
            (List.map args ~f:(fun t -> jaf_type_to_string t.ty)))
-  | CondDecl v ->
-      sprintf "interface %s = %s" v.name
-        (Option.value_map v.initval ~default:"" ~f:expr_to_string)
+  | CondDecl v -> (
+      match v.initval with
+      | Some { node = Call (_, [ Some e ], _) | Cast (_, e); _ } ->
+          sprintf "%s is %s %s" (expr_to_string e)
+            (jaf_type_to_string v.type_spec.ty)
+            v.name
+      | _ -> v.name)
 
 (* The text of the chain [body] whose root has the text [root]. *)
 and chain_to_string root (body : expression) =

@@ -287,14 +287,14 @@ class jaf_compiler ctx debug_info =
     (* --- locations --- *)
 
     (* The type of the slot of a variable, a member, or an element. The
-       variable of "interface x = C(e)" holds an interface value that refers
-       to an object of the class C. *)
+       variable of "var x = C(e)" or "e is C x" holds an interface value that
+       refers to an object of the class C. *)
     method private slot_type (e : expression) =
       match e.node with
       | Ident (_, (LocalVariable v | GlobalVariable v | CapturedVariable (_, v)))
       | Member (_, _, ClassVariable v) -> (
           match v.type_spec.ty with
-          | Struct (name, i) when v.is_interface_decl -> IFace (name, i)
+          | Struct (name, i) when v.is_cast_var -> IFace (name, i)
           | t -> t)
       | Subscript (a, _) -> element_type a.ty
       | _ -> compiler_bug "not a variable" (Some (ASTExpression e))
@@ -331,7 +331,7 @@ class jaf_compiler ctx debug_info =
       if indirect then self#write_instruction0 REFREF;
       match t with
       | IFace _ when not (is_two_word_type e.ty) ->
-          (* The object of the variable of "interface x = C(e)" *)
+          (* The object of the variable of "var x = C(e)" *)
           self#write_instruction0 REFREF;
           self#write_instruction0 POP
       | _ -> if Ownership.holds_object t then self#write_instruction0 REF
@@ -410,7 +410,7 @@ class jaf_compiler ctx debug_info =
       self#write_instruction1 X_ICAST s
 
     (* The interface value of [rhs] for a variable of an interface type, or
-       of "interface x = C(e)". An object of the class C has the offset 0. *)
+       of "var x = C(e)". An object of the class C has the offset 0. *)
     method private compile_interface_value (rhs : expression) =
       match (rhs.node, rhs.ty) with
       | Cast (Struct (_, s), ({ ty = IFace _; _ } as a)), _ ->
@@ -769,7 +769,7 @@ class jaf_compiler ctx debug_info =
             match t with
             | IFace _ ->
                 self#write_instruction0 REFREF;
-                (* The object of the variable of "interface x = C(e)" *)
+                (* The object of the variable of "var x = C(e)" *)
                 if not (is_two_word_type v.ty) then self#write_instruction0 POP
             | _ -> self#write_instruction0 REF)
       in
@@ -2003,9 +2003,8 @@ class jaf_compiler ctx debug_info =
       self#local_delete c_i;
       self#end_scope ()
 
-    (* The variable of "interface x = T(e)" in the condition of an if
-       statement takes the result of the cast. The value is true if the cast
-       succeeds. *)
+    (* The variable of the condition "e is T x" takes the result of the cast
+       T(e). The value is true if the cast succeeds. *)
     method private compile_condition_declaration (v : variable) =
       match (v.type_spec.ty, v.initval) with
       | ( (Struct (_, s) | IFace (_, s)),
@@ -2029,6 +2028,18 @@ class jaf_compiler ctx debug_info =
             (Some (ASTVariable v))
 
     method private compile_if test con alt =
+      match test.node with
+      | Unary (LogNot, ({ node = CondDecl v; _ } as cond)) ->
+          (* The variable is a variable of the enclosing block. *)
+          self#scope_add_var v;
+          self#compile_condition cond;
+          let end_addr = current_address + 2 in
+          self#write_instruction1 IFNZ 0;
+          self#compile_statement con;
+          self#write_address_at end_addr current_address
+      | _ -> self#compile_if_else test con alt
+
+    method private compile_if_else test con alt =
       let has_else =
         match alt.node with EmptyStatement -> false | _ -> true
       in

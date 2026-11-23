@@ -258,6 +258,12 @@ let%expect_test "hover and definition of AIN v12 syntax" =
     48:28: int / line 48
     50:15: int / line 37
     50:27: int Make(); / line 41
+    54:8: ref IShape / line 53
+    54:13: class Rect / line 3
+    54:18: (no hover) / (no definition)
+    54:23: ref Rect / line 54
+    58:12: ref Rect / line 56
+    58:18: ref Rect / line 57
     |}]
 
 let%expect_test "references of AIN v12 symbols" =
@@ -282,6 +288,6 @@ let%expect_test "references of AIN v12 symbols" =
     {|
     16:20: 16:14-26
     23:14: 7:4-35 23:12-19
-    19:8: 1:0-33 3:22-28 19:4-14
+    19:8: 1:0-33 3:22-28 19:4-14 53:11-21
     21:14: 1:19-30 21:12-18
     |}]

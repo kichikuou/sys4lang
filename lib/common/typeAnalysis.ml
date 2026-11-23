@@ -523,8 +523,8 @@ class type_analyze_visitor ctx =
             node =
               Ident
                 ( _,
-                  ( LocalVariable { is_interface_decl = true; _ }
-                  | CapturedVariable (_, { is_interface_decl = true; _ }) ) );
+                  ( LocalVariable { is_cast_var = true; _ }
+                  | CapturedVariable (_, { is_cast_var = true; _ }) ) );
             _;
           } ) ->
           compile_error "Use <- to assign to an interface reference." node
@@ -1148,7 +1148,7 @@ class type_analyze_visitor ctx =
       List.iter var.array_dim ~f:(fun e -> type_check ctx node Int e);
       (* Check initval matches declared type *)
       match (var.initval, var.type_spec.ty) with
-      | _ when var.is_interface_decl -> self#check_interface_decl var
+      | _ when var.is_cast_var -> self#check_cast_var var
       | Some expr, Struct _ when is_class_cast expr ->
           compile_error "A class variable cannot hold an interface reference."
             node
@@ -1164,20 +1164,30 @@ class type_analyze_visitor ctx =
           | LocalVar -> Declarations.check_default_constructor ctx var
           | Parameter | GlobalVar | ClassVar -> ())
 
-    (* The variable of "interface x = T(e)" has the type T, which is a class
-       or an interface. Its initializer casts an interface value to T. *)
-    method private check_interface_decl (var : variable) =
+    (* The variable of "var x = T(e)" or "e is T x" has the type T, which is
+       a class or an interface. Its initializer casts an interface reference
+       to T. *)
+    method private check_cast_var (var : variable) =
       let node = ASTVariable var in
-      (match var.type_spec.ty with
-      | Struct _ | IFace _ -> ()
-      | _ -> compile_error "not a class or an interface" node);
+      let t = var.type_spec.ty in
+      let name =
+        match t with
+        | Struct (name, _) | IFace (name, _) -> name
+        | _ -> compile_error "not a class or an interface" node
+      in
       match var.initval with
-      | Some { node = Cast (t, { ty = IFace _; _ }); _ }
-        when jaf_type_equal t var.type_spec.ty ->
+      | Some { node = Cast (t', { ty = IFace _; _ }); _ }
+        when jaf_type_equal t' t ->
           ()
+      | Some { node = Cast (t', e); _ } when jaf_type_equal t' t ->
+          compile_error
+            (Printf.sprintf
+               "The value cast to %s must be an interface reference." name)
+            (ASTExpression e)
       | _ ->
           compile_error
-            "Initializer must cast an interface reference to the variable type"
+            (Printf.sprintf "%s is the name of a value, not a type to cast to."
+               name)
             node
 
     (* The initializer of a member variable in its declaration is checked in

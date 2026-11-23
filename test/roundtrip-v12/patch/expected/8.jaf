@@ -50,16 +50,20 @@ int Shapes(ref CRect r, ref IShape s)
 	if (s === t) {
 		total += 1;
 	}
-	interface c = CCircle(s);
+	var c = CCircle(s);
 	if (c !== NULL) {
 		total += c.R;
 	}
 	c <- NULL;
 	ref INamed n = INamed(s);
 	string label = n?.Label() ?? "";
-	if (interface q = CRect(s)) {
+	if (s is CRect q) {
 		total += q.W;
 	}
+	if (!(s is CRect w)) {
+		return total;
+	}
+	total += w.W;
 	total += r.Next?.Area() ?? 0;
 	total += CRect::Twice(total);
 	return total;
