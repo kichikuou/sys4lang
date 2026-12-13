@@ -76,7 +76,8 @@ select targets:
 
 - Write the name of a function or type on the command line, after the PJE path.
   Globals variables cannot be selected by name. Use a qualified name such as
-  `Counter::scaled` for a method.
+  `Counter::scaled` for a method. A name selects all
+  [overloads](#overloads-properties-and-events) of the function.
 - Pass `--globals` to apply the [globals](#globals) in the project.
 - Pass a [patch file](#use-a-patch-file) with `--source`.
 
@@ -133,16 +134,59 @@ original AIN.
 
 Select the function or method by name, or write it in a patch file.
 
+In AIN version 11 and later, a function is the same function as in the base AIN
+if it has the same name and parameter types. If its parameter types are different
+from all functions of the same name in the base AIN, the function is added as
+a new overload. The return type must match.
+
 When adding a method, it must be declared in its class. For example, to add
 `void Foo::bar()`, also write the line `void bar();` in
 `class Foo { ... }`. Either add the line to the class in the project, or
 write the whole class again in a patch file. See [Classes](#classes).
 
+### Overloads, properties, and events
+
+In AIN version 11 and later, a function name on the command line selects all
+overloads of the function. For example, `Counter::add` selects both
+`void Counter::add(int n)` and `void Counter::add(string s)`. To patch only one
+overload, write it in a [patch file](#use-a-patch-file).
+
+The name of a property or event selects all its accessors. For example,
+`Counter::Count` selects the `get` and `set` accessors of the property
+`Count`. To select one accessor, add its kind: `Counter::Count::get`.
+
+An auto-implemented property or an event without accessors has a hidden
+member. When you add such a property or event to an existing class, it is a
+new member, and the rules in [Classes](#classes) apply.
+
+### Templates
+
+A compiled AIN does not contain the templates themselves. It contains one
+instance of a template for each list of type arguments that the code uses,
+such as `Box<int>` and `Box<string>`. A patch replaces all instances of a
+template in the base AIN:
+
+| Target | What it selects |
+| --- | --- |
+| `Box` | All instances of the class template `Box` |
+| `Box::Set` | The method `Set` of all instances of `Box` |
+| `Identity` | All instances of the function template `Identity` |
+
+A template in a patch file replaces the template of the same name in the
+project, and selects all its instances.
+
+A patch cannot replace one instance. To change the behavior for one list of type
+arguments, add a function that is not a template, and call it from the code
+that needs it.
+
+When the selected code uses an instance that is not in the base AIN, the patch
+adds the instance and all its methods.
+
 ### Types
 
-New classes, function types, and delegate types can be added. Existing function
-types and delegate types cannot be changed. For changes to existing classes,
-see [Classes](#classes).
+New types of any kind can be added. Existing interfaces, function types, and
+delegate types cannot be changed. For changes to existing classes, see
+[Classes](#classes). For templates, see [Templates](#templates).
 
 For example, suppose you add these three types:
 
@@ -164,6 +208,11 @@ sys4c patch src/game.pje Item Callback EventHandler -o game-patched.ain
 
 If you write them in a patch file, pass that file with `--source`. This
 selects all the types in the file.
+
+When you add values to an existing enum, select the enum. This replaces its
+generated functions, such as `String` and `Parse`, so that they know the new
+values. Add new values at the end: code in the base AIN keeps the old number of
+each value.
 
 Selecting a class does not select its methods. If a new class has methods,
 also select them by name or with `--source`. For example:
@@ -223,6 +272,9 @@ class in the patch file replaces the class in the project as a whole, including
 its list of members and methods. Do not remove or reorder the existing members,
 and do not remove the constructor. To make a constructor do nothing, replace it
 with one that has an empty body.
+
+Existing interfaces of a class must keep their order. New interfaces come after
+them, and need the class to be selected.
 
 ### Globals
 
@@ -301,7 +353,7 @@ sys4c patch PROJECT [TARGET...] [OPTION...]
 | Argument or option | Description |
 | --- | --- |
 | `PROJECT` | The PJE file |
-| `TARGET` | Name of a function, method, class, function type, or delegate type to apply |
+| `TARGET` | Name of a function, method, or type to apply |
 | `--source FILE` | A patch file to apply; can be repeated |
 | `--globals` | Add new globals and global groups, and set the initial values of all globals from the project |
 | `--keep-crc` | Keep the CRC values of the replaced functions |
@@ -319,15 +371,19 @@ use the encoding specified by the PJE.
 
 | Selection | What it applies |
 | --- | --- |
-| Function or method name | Adds or replaces that function |
+| Function or method name | Adds or replaces that function, and all its overloads |
+| Property or event name | Adds or replaces its accessors |
 | Class name | Adds the class if new, or appends its new members if existing; applies the array sizes of its members |
+| Template name | Replaces all instances. See [Templates](#templates) |
+| Interface name | Adds the interface if new |
+| Enum name | Adds the enum if new, or generates its functions again if existing |
 | Function type or delegate type name | Adds the type if new |
 | `--globals` | Adds new global groups, appends new globals, and sets the initial values and array sizes of all globals from the project |
 | `--source FILE` | Selects all functions and types in a JAF file; acts as `--globals` if the file contains globals; replaces the items with the same names in the project |
 
 ### Limits
 
-- AIN version 0 and versions 9 and later are unsupported. Scenario-label
-  bodies and scenario jumps cannot be patched in AIN version 1.
+- AIN versions 1 to 12 are supported. Scenario-label bodies and scenario jumps
+  cannot be patched in AIN version 1.
 - HLL libraries and HLL functions cannot be added or changed.
 - Repeated patches increase the file size because old code and strings remain.

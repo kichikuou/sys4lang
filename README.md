@@ -2,7 +2,7 @@
 
 This repository contains a collection of tools for AliceSoft's System 4 game engine. It integrates a compiler (`sys4c`), a decompiler (`sys4dc`), and a language server (`sys4lsp`).
 
-Games up to Heartful Maman (early 2017) are currently supported. Games from Beat Valkyrie Ixseal onwards are not yet supported.
+Games up to Rance X are currently supported.
 
 ## Components
 
@@ -101,7 +101,7 @@ Compile the selected functions and declarations of a project, and append them to
 $ sys4c patch src/SengokuRance.pje calculate_score --base-ain SengokuRance.ain -o SengokuRance-patched.ain
 ```
 
-`TARGET` is the name of a function, method, constructor, destructor, structure, class, function type, or delegate type to apply.
+`TARGET` is the name of a function, method, or type to apply.
 
 Options:
 
