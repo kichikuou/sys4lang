@@ -360,12 +360,12 @@ let nullable_ref_chain ~obj ~conds (ok : state) (null : state) =
    returns an interface. *)
 let is_checked_value = function
   | AssignOp
-      (_, Var (_, { type_ = IFace _ | Ref (Struct _ | Array _ | String); _ }), _)
+      (_, Var (_, { type_ = Ref (IFace _ | Struct _ | Array _ | String); _ }), _)
     ->
       true
   | Call
-      ( ( Function { return_type = IFace _; _ }
-        | Method (_, { return_type = IFace _; _ }) ),
+      ( ( Function { return_type = Ref (IFace _); _ }
+        | Method (_, { return_type = Ref (IFace _); _ }) ),
         _ ) ->
       true
   | _ -> false

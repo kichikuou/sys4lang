@@ -207,7 +207,7 @@ let resolve_method ctx obj index =
         #analyze_expr Any obj
     with
     | _, (Struct s | Ref (Struct s)) -> Ain.ain.strt.(s).vtable.(index)
-    | _, (IFace iface | Ref (IFace iface)) -> (
+    | _, (Ref (IFace iface) | Ref (Ref (IFace iface))) -> (
         match Ain.ain.strt.(iface).implementers with
         | [] -> Ain.ain.strt.(iface).vtable.(index)
         | implementer :: _ ->
@@ -449,7 +449,7 @@ let pop_args ctx vartypes =
     | t :: ts when Type.is_fat_reference t ->
         let page, slot = pop2 ctx in
         aux (ref_value ctx page slot :: acc) ts
-    | IFace _ :: ts ->
+    | Ref (IFace _) :: ts ->
         let obj, vofs = pop2 ctx in
         aux (interface_value obj vofs :: acc) ts
     | HllFunc :: ts ->
@@ -680,7 +680,7 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
         match pop ctx with
         | AssignOp
             ( ASSIGN,
-              Var (LocalPage, { type_ = Struct _ | Ref _ | IFace _; _ }),
+              Var (LocalPage, { type_ = Struct _ | Ref _; _ }),
               Number -1l )
           when Ain.ain.vers >= 12 ->
             (* .LOCALDELETE, ignore *) ()
@@ -849,7 +849,7 @@ let analyze (env : env) ~address ~end_address ~instructions (state : state) =
         | t, [ slot; obj ] when Type.is_fat_reference t ->
             emit_statement ctx
               (Return (Some (lift_ternary_fatref ctx obj slot)))
-        | IFace _, [ vofs; obj ] ->
+        | Ref (IFace _), [ vofs; obj ] ->
             emit_statement ctx (Return (Some (interface_value obj vofs)))
         | _, stack -> unexpected_stack "RETURN" stack)
     | CALLSYS n ->

@@ -297,7 +297,7 @@ let rec pr_plain_type out = function
   | Struct n ->
       print_string out
         (if n < 0 then "struct" else plain_name Ain.ain.strt.(n).name)
-  | IFace n -> bprintf out "ref %s" (plain_name Ain.ain.strt.(n).name)
+  | IFace n -> print_string out (plain_name Ain.ain.strt.(n).name)
   | Array Any -> print_string out "array"
   | Array t when Ain.ain.vers >= 11 ->
       let elem = Buffer.create 16 in
@@ -648,7 +648,7 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
     (* The declaration of a local variable. *)
     method private pr_local_decl out (v : Ain.Variable.t) =
       match v.type_ with
-      | IFace s when List.is_empty Ain.ain.strt.(s).implementers ->
+      | Ref (IFace s) when List.is_empty Ain.ain.strt.(s).implementers ->
           (* A variable that refers to an object of a class through an
              interface. *)
           bprintf out "interface %s" (variable_name v)

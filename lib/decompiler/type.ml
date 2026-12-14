@@ -143,10 +143,12 @@ let is_scalar = function
   | _ -> false
 
 let is_fat_reference = function
-  | VarRef _ | Ref (Int | LongInt | Bool | Float | Enum _ | IFace _) -> true
+  | VarRef _ | Ref (Int | LongInt | Bool | Float | Enum _) -> true
   | _ -> false
 
-let is_fat = function IFace _ | HllFunc -> true | t -> is_fat_reference t
+let is_fat = function
+  | Ref (IFace _) | HllFunc -> true
+  | t -> is_fat_reference t
 
 let rec make_array base = function
   | 0 -> base
@@ -193,7 +195,7 @@ let create enum ~struc ~rank =
   | 75 -> Ref HllParam
   | 79 -> make_array Any rank
   | 80 -> Ref (make_array Any rank)
-  | 89 -> IFace struc
+  | 89 -> Ref (IFace struc)
   | 92 -> Enum struc
   | 95 -> HllFunc
   | _ as tag -> Printf.failwithf "unknown type enum %d" tag ()
@@ -217,7 +219,7 @@ let create_ain11 enum ~struc ~subtype ~delegate =
   | 80 -> Ref (Array (Option.value_exn subtype))
   | 82 -> VarRef (Option.value_exn subtype)
   | 86 -> Option (Option.value_exn subtype)
-  | 89 -> IFace struc
+  | 89 -> Ref (IFace struc)
   | 91 -> Enum2 struc
   | 92 -> Enum struc
   | 93 -> Ref (Enum struc)
@@ -236,6 +238,8 @@ let rec array_base_and_rank = function
 let replace_hll_param param_type t =
   let rec aux = function
     | HllParam -> param_type
+    | Ref HllParam -> (
+        match param_type with Ref _ -> param_type | t -> Ref t)
     | Array t -> Array (aux t)
     | Ref t -> Ref (aux t)
     | t -> t

@@ -175,16 +175,16 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           | Array t, (Int | LongInt | Char | Enum _) -> (
               (* Indexes into interface arrays are doubled by the compiler. *)
               match (t, key') with
-              | IFace _, Number n when Int32.(n % 2l = 0l) ->
+              | Ref (IFace _), Number n when Int32.(n % 2l = 0l) ->
                   (Elem (obj', Number Int32.(n / 2l)), t)
-              | IFace _, BinaryOp (MUL, key', (Number 2l | EnumValue (_, 2l)))
-                ->
+              | ( Ref (IFace _),
+                  BinaryOp (MUL, key', (Number 2l | EnumValue (_, 2l))) ) ->
                   (Elem (obj', key'), t)
-              | IFace _, _ ->
+              | Ref (IFace _), _ ->
                   Printf.failwithf "interface array index must be even: %s"
                     (show_expr key') ()
               | _ -> (Elem (obj', key'), t))
-          | (Struct s | IFace s), Int -> (
+          | (Struct s | IFace s | Ref (IFace s)), Int -> (
               match key' with
               | Number n ->
                   let memb = Ain.ain.strt.(s).members.(Int32.to_int_exn n) in
@@ -197,9 +197,6 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           let expr', t = self#analyze_expr Any expr in
           match t with
           | Ref t | VarRef t -> (Pointee expr', t)
-          (* An interface value is itself the reference entity but is typed
-             by its content type. *)
-          | IFace _ as t -> (Pointee expr', t)
           | t ->
               Printf.failwithf "Pointee: unexpected non-reference type %s in %s"
                 (show_ain_type t) (show_expr expr') ())
@@ -211,10 +208,10 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       (* REFREF-origin: the interface value stored at a place *)
       | Pointee (Load lval) -> (
           match self#analyze_lvalue lval with
-          | lval', IFace iface' when iface = iface' -> RefTo lval'
+          | lval', Ref (IFace iface') when iface = iface' -> RefTo lval'
           | _, t ->
               Printf.failwithf "analyze_interface_value: expected %s, got %s"
-                (show_ain_type (IFace iface))
+                (show_ain_type (Ref (IFace iface)))
                 (show_ain_type t) ())
       | Pointee obj ->
           let obj', _ = self#analyze_expr Any obj in
@@ -267,8 +264,8 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           | Bool, 0l -> (Boolean false, Bool)
           | Bool, 1l -> (Boolean true, Bool)
           | Char, _ -> (Character n, Char)
+          | Ref (IFace _), -1l -> (Null, expected)
           | Ref _, -1l -> (Null, Ref Any)
-          | IFace _, -1l -> (Null, expected)
           (* In AIN v12, a variable of a struct or an array can be NULL. *)
           | (Array _ | Struct _), -1l when Ain.ain.vers >= 12 -> (Null, expected)
           | (FuncType _ as f), 0l -> (Null, f)
@@ -295,13 +292,15 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
             Delegate (TypeVar.create (Type (Ain.Function.to_type f))) )
       | Load lval -> (
           match expected with
-          | IFace iface -> (self#analyze_interface_value iface lval, expected)
+          | Ref (IFace iface) ->
+              (self#analyze_interface_value iface lval, expected)
           | _ ->
               let lval', t = self#analyze_lvalue lval in
               (Load lval', t))
       | RefTo lval -> (
           match expected with
-          | IFace iface -> (self#analyze_interface_value iface lval, expected)
+          | Ref (IFace iface) ->
+              (self#analyze_interface_value iface lval, expected)
           | _ ->
               let lval', t = self#analyze_lvalue lval in
               (RefTo lval', Ref t))
@@ -351,12 +350,12 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           (* A -1 opposite to an interface is NULL. *)
           let e2', t2 =
             match (e2, t3) with
-            | Number -1l, IFace _ -> self#analyze_expr t3 e2
+            | Number -1l, Ref (IFace _) -> self#analyze_expr t3 e2
             | _ -> (e2', t2)
           in
           let e3', _ =
             match (e3, t2) with
-            | Number -1l, IFace _ -> self#analyze_expr t2 e3
+            | Number -1l, Ref (IFace _) -> self#analyze_expr t2 e3
             | _ -> (e3', t3)
           in
           (TernaryOp (e1', e2', e3'), t2)
@@ -395,7 +394,7 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
           (PropertySet { obj; op; func; rhs }, t)
       | InterfaceCast (struc, e) ->
           let e', _ = self#analyze_expr Any e in
-          (InterfaceCast (struc, e'), IFace struc)
+          (InterfaceCast (struc, e'), Ref (IFace struc))
       | CondDecl (v, e) ->
           let e', _ = self#analyze_expr v.type_ e in
           (CondDecl (v, e'), Bool)
@@ -549,8 +548,6 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
         | EQUALE, Ref _ -> Instructions.R_EQUALE
         | NOTE, Ref _ -> R_NOTE
         (* Objects are compared by identity. *)
-        | EQUALE, IFace _ -> R_EQUALE
-        | NOTE, IFace _ -> R_NOTE
         | EQUALE, (Struct _ | Array _) when Ain.ain.vers >= 12 -> R_EQUALE
         | NOTE, (Struct _ | Array _) when Ain.ain.vers >= 12 -> R_NOTE
         | _, _ -> insn
@@ -607,13 +604,12 @@ class analyzer (hll_types : HllTypes.t) (func : Ain.Function.t)
       | _, _, SR_ASSIGN ->
           let rhs' = remove_cast lt rhs' in
           (AssignOp (insn, lval', rhs'), lt)
-      | Ref _, (Ref _ | Array _ | Struct _ | String), (ASSIGN | R_ASSIGN) ->
+      | Ref (IFace _), Ref Void, R_ASSIGN ->
           (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
-      | IFace _, Ref Void, R_ASSIGN ->
+      | Ref (IFace i), Ref (IFace i'), R_ASSIGN when i = i' ->
           (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
-      | IFace i, IFace i', R_ASSIGN when i = i' ->
-          (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
-      | Ref (Struct sno), IFace ino, ASSIGN when sno = ino ->
+      | Ref t, (Ref _ | Array _ | Struct _ | String), (ASSIGN | R_ASSIGN)
+        when match t with IFace _ -> false | _ -> true ->
           (AssignOp (PSEUDO_REF_ASSIGN, lval', rhs'), lt)
       | Array _, Array _, PSEUDO_ARRAY_ASSIGN ->
           (AssignOp (insn, lval', rhs'), lt)

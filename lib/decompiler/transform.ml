@@ -529,12 +529,13 @@ let rec is_interface_value = function
   | InterfaceCast _ -> true
   | Option e -> is_interface_value e
   | Call
-      ( ( Function { return_type = IFace _; _ }
-        | Method (_, { return_type = IFace _; _ }) ),
+      ( ( Function { return_type = Ref (IFace _); _ }
+        | Method (_, { return_type = Ref (IFace _); _ }) ),
         _ )
-  | AssignOp (_, Var (_, { type_ = IFace _; _ }), _)
-  | Load (Var (_, { type_ = IFace _; _ }) | Member (_, { type_ = IFace _; _ }))
-    ->
+  | AssignOp (_, Var (_, { type_ = Ref (IFace _); _ }), _)
+  | Load
+      ( Var (_, { type_ = Ref (IFace _); _ })
+      | Member (_, { type_ = Ref (IFace _); _ }) ) ->
       true
   | _ -> false
 

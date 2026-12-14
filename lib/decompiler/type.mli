@@ -44,6 +44,8 @@ type ain_type =
   | Delegate of func_type TypeVar.t
   | HllParam
   | Option of ain_type
+  (* An interface. A value of the interface refers to an object, and has the
+     type Ref (IFace n). *)
   | IFace of int
   | Enum2 of int
   | Enum of int
