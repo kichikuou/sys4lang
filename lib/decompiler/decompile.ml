@@ -131,7 +131,7 @@ let rec decompile_function ~hll_types ~setter_calls ~lambdas
     |> BasicBlock.prepend_var_decls f.func
     |> rewrite_dhr_battle_busho_array f
     |> (new TypeAnalysis.analyzer hll_types f.func struc)#analyze_statement
-    |> Transform.apply_all_transforms
+    |> Transform.apply_all_transforms f
   in
   let lambdas =
     collect_lambdas lambdas f body
@@ -154,7 +154,8 @@ let rec inspect_function (f : CodeSection.function_t) ~lambdas ~print_addr =
   Stdio.printf "\nAST representation:\n%s\n" ([%show: Ast.statement loc] stmt);
   stmt)
   |> (new TypeAnalysis.analyzer (HllTypes.create ()) f.func struc)
-       #analyze_statement |> Transform.apply_all_transforms
+       #analyze_statement
+  |> Transform.apply_all_transforms f
   |> fun body ->
   let printer = new CodeGen.code_printer ~print_addr "" in
   let lambdas =

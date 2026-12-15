@@ -582,3 +582,71 @@ let%expect_test "declarations of struct variables in AIN v12" =
     var2 <- var3
     return
     |}]
+
+let%expect_test "recover nested blocks in AIN v12" =
+  let vers = Ain.ain.vers in
+  Ain.ain.vers <- 12;
+  let open Instructions in
+  let localref n = [ PUSHLOCALPAGE; PUSH n ] in
+  let create n =
+    localref n @ [ DUP2; REF; DELETE; DUP2; NEW (0, -1); ASSIGN; POP; POP; POP ]
+  in
+  let delete n = localref n @ [ DUP2; REF; DELETE; PUSH (-1l); ASSIGN; POP ] in
+  let insns =
+    (* S var0; { S var1; { S var2; } } return; *)
+    create 0l @ create 1l @ create 2l @ delete 2l @ delete 1l @ [ RETURN ]
+  in
+  let code =
+    List.mapi insns ~f:(fun i txt ->
+        { Loc.txt; addr = i * 2; end_addr = (i * 2) + 2 })
+  in
+  let vars =
+    Array.init 3 ~f:(fun i ->
+        Ain.Variable.
+          {
+            name = Printf.sprintf "var%d" i;
+            name2 = "";
+            type_ = Type.Struct 0;
+            init_val = None;
+            group_index = 0;
+          })
+  in
+  let f = make_function "testfunc" ~vars in
+  let func : CodeSection.function_t =
+    {
+      func = f;
+      name = "testfunc";
+      owner = None;
+      end_addr = List.length insns * 2;
+      code;
+      parent = None;
+    }
+  in
+  let body =
+    BasicBlock.create ~setter_calls:(SetterCalls.create ()) func
+    |> BasicBlock.generate_var_decls f
+    |> ControlFlow.analyze
+    |> Transform.apply_all_transforms func
+  in
+  let rec dump indent (s : Ast.statement Loc.loc) =
+    match s.txt with
+    | Block stmts ->
+        Stdio.printf "%s{\n" indent;
+        List.iter (List.rev stmts) ~f:(dump (indent ^ "  "));
+        Stdio.printf "%s}\n" indent
+    | VarDecl (v, None) -> Stdio.printf "%s%s;\n" indent v.name
+    | Return None -> Stdio.printf "%sreturn;\n" indent
+    | _ -> Stdio.printf "%sother;\n" indent
+  in
+  dump "" body;
+  Ain.ain.vers <- vers;
+  [%expect
+    {|
+    {
+      var0;
+      {
+        var1;
+        var2;
+      }
+    }
+    |}]

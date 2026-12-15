@@ -871,13 +871,363 @@ let hoist_ref_var_decls stmt =
     in
     rebuild stmt
 
-let apply_all_transforms stmt =
+(* Collects local variable deletion instructions from a function's raw bytecode.
+   Returns:
+   - [delete_next]: maps start addr -> end addr for every local delete sequence
+     (including dummy variables and temporary array frees), so we can test
+     whether only deletion instructions exist between two addresses.
+   - [user_deletes]: list of (addr, var) for non-dummy local variables. *)
+let collect_local_deletes (f : CodeSection.function_t) =
+  let delete_next = Hashtbl.create (module Int) in
+  let user_deletes = ref [] in
+  let vars = f.func.vars in
+  let nr_vars = Array.length vars in
+  let record_delete ~addr ~end_addr var =
+    Hashtbl.set delete_next ~key:addr ~data:end_addr;
+    if not (Ain.Variable.is_dummy var) then
+      user_deletes := (addr, var) :: !user_deletes
+  in
+  let open Instructions in
+  let rec scan = function
+    | [] -> ()
+    | { txt = PUSHLOCALPAGE; addr; _ }
+      :: { txt = PUSH n; _ }
+      :: { txt = DUP2; _ }
+      :: { txt = REF; _ }
+      :: { txt = DELETE; _ }
+      :: { txt = PUSH -1l; _ }
+      :: { txt = ASSIGN; _ }
+      :: { txt = POP; end_addr; _ }
+      :: rest
+      when Ain.ain.vers >= 12 ->
+        let idx = Int32.to_int_exn n in
+        (if idx >= 0 && idx < nr_vars then
+           let var = vars.(idx) in
+           match var.type_ with
+           | Struct _ | Ref _ -> record_delete ~addr ~end_addr var
+           | _ -> ());
+        scan rest
+    | { txt = PUSHLOCALPAGE; addr; _ }
+      :: { txt = PUSH n; _ }
+      :: { txt = REF; _ }
+      :: { txt = CALLHLL (lib_id, func_id, _); end_addr; _ }
+      :: rest
+      when Ain.ain.vers >= 12 ->
+        let idx = Int32.to_int_exn n in
+        (if idx >= 0 && idx < nr_vars then
+           let var = vars.(idx) in
+           let lib = Ain.ain.hll0.(lib_id) in
+           let hll_func = lib.functions.(func_id) in
+           if
+             String.(lib.name = "Array" && hll_func.name = "Free")
+             && String.is_prefix var.name ~prefix:"<dummy : new array"
+           then Hashtbl.set delete_next ~key:addr ~data:end_addr);
+        scan rest
+    | { txt = SH_LOCALDELETE n; _ }
+      :: ({ txt = SH_LOCALCREATE (n', _); _ } :: _ as rest)
+      when n = n' ->
+        (* Struct variable declaration: SH_LOCALDELETE immediately followed by
+           SH_LOCALCREATE is initialization, not scope-end deletion. *)
+        scan rest
+    | { txt = SH_LOCALDELETE n; addr; end_addr } :: rest ->
+        if n >= 0 && n < nr_vars then record_delete ~addr ~end_addr vars.(n);
+        scan rest
+    | _ :: rest -> scan rest
+  in
+  scan f.code;
+  (delete_next, List.rev !user_deletes)
+
+(* Recovers nested `{ ... }` blocks from scope-end local variable deletions
+   (.LOCALDELETE in v12, SH_LOCALDELETE in v4-v11). *)
+let recover_nested_blocks (f : CodeSection.function_t) stmt =
+  if Ain.ain.vers <= 1 then stmt
+  else
+    let delete_next, user_deletes = collect_local_deletes f in
+    if List.is_empty user_deletes then stmt
+    else
+      let rec only_deletes_between from_addr to_addr =
+        if from_addr = to_addr then true
+        else if from_addr < 0 || from_addr > to_addr then false
+        else
+          match Hashtbl.find delete_next from_addr with
+          | Some next_addr when next_addr > from_addr ->
+              only_deletes_between next_addr to_addr
+          | _ -> false
+      in
+      let declared_var_of_stmt (s : statement loc) =
+        match s.txt with
+        | VarDecl (v, _) -> Some v
+        | For (Some { txt = VarDecl (v, _); _ }, _, _, _) -> Some v
+        | IfElse (UnaryOp (NOT, CondDecl (v, _)), _, { txt = Block []; _ }) ->
+            Some v
+        | _ -> None
+      in
+      let array_free_var (s : statement loc) =
+        match s.txt with
+        | Expression
+            ( Call (Builtin (A_FREE, Var (LocalPage, v)), [])
+            | Call
+                (HllFunc ("Array", { name = "Free"; _ }), [ Load (Var (_, v)) ])
+              ) ->
+            Some v
+        | _ -> None
+      in
+      let stmt_uses_var (s : statement loc) (v : Ain.Variable.t) =
+        let used = ref false in
+        walk s ~lvalue_cb:(function
+          | Var (LocalPage, v') when phys_equal v v' -> used := true
+          | _ -> ());
+        !used
+      in
+      let used_after (arr : statement loc array) idx v =
+        let n = Array.length arr in
+        let rec loop i =
+          if i >= n then false
+          else if stmt_uses_var arr.(i) v then true
+          else loop (i + 1)
+        in
+        loop (idx + 1)
+      in
+      let stmt_gotos (s : statement loc) =
+        let acc = ref [] in
+        walk_statement s ~f:(function
+          | Goto (lbl, _) -> acc := lbl :: !acc
+          | _ -> ());
+        !acc
+      in
+      let has_label_after (arr : statement loc array) start_idx target =
+        let n = Array.length arr in
+        let rec loop i =
+          if i >= n then false
+          else
+            match arr.(i).txt with
+            | Label (Address lbl) when lbl = target -> true
+            | _ -> loop (i + 1)
+        in
+        loop start_idx
+      in
+      let process_block ~is_top_level (stmts_rev : statement loc list) =
+        let arr = Array.of_list (List.rev stmts_rev) in
+        let n = Array.length arr in
+        if n = 0 then stmts_rev
+        else
+          let decls =
+            Array.filter_mapi arr ~f:(fun i s ->
+                Option.map (declared_var_of_stmt s) ~f:(fun v -> (i, v)))
+          in
+          let find_decl_idx v =
+            Array.find_map decls ~f:(fun (i, v') ->
+                Option.some_if (phys_equal v v') i)
+          in
+          let find_delete_boundary d v del_addr =
+            if arr.(d).end_addr < 0 || del_addr < arr.(d).end_addr then None
+            else
+              let rec search e =
+                if e >= n then None
+                else if e < n - 1 then
+                  let s_e = arr.(e) in
+                  let s_next = arr.(e + 1) in
+                  let in_range =
+                    s_e.end_addr >= 0 && del_addr >= s_e.end_addr
+                    && (s_next.end_addr < 0 || del_addr < s_next.end_addr)
+                  in
+                  let at_boundary =
+                    in_range
+                    && (only_deletes_between s_e.end_addr del_addr
+                       || s_next.addr >= 0 && del_addr >= s_next.addr
+                          && only_deletes_between s_next.addr del_addr)
+                  in
+                  if at_boundary then
+                    let is_scope_exit_jump =
+                      match s_next.txt with
+                      | Break | Continue -> true
+                      | Goto (target, _) ->
+                          not (has_label_after arr (e + 2) target)
+                      | _ -> false
+                    in
+                    if is_scope_exit_jump || used_after arr e v then None
+                    else Some e
+                  else search (e + 1)
+                else if is_top_level then
+                  let s_e = arr.(e) in
+                  if
+                    s_e.end_addr >= 0 && del_addr >= s_e.end_addr
+                    && only_deletes_between s_e.end_addr del_addr
+                  then Some e
+                  else None
+                else None
+              in
+              search d
+          in
+          (* Group (decl_idx, end_idx) pairs by end_idx. *)
+          let by_end = Hashtbl.create (module Int) in
+          List.iter user_deletes ~f:(fun (del_addr, v) ->
+              match find_decl_idx v with
+              | None -> ()
+              | Some d -> (
+                  match find_delete_boundary d v del_addr with
+                  | None -> ()
+                  | Some e ->
+                      Hashtbl.update by_end e ~f:(function
+                        | None -> d
+                        | Some prev_d -> Int.min prev_d d)));
+          if Hashtbl.is_empty by_end then stmts_rev
+          else
+            (* Extend each candidate interval with immediately following
+               Array.Free(a) for arrays declared in this block and dead after. *)
+            let extend_with_array_frees (s, e) =
+              let rec loop s e =
+                if e + 1 >= n then (s, e)
+                else
+                  match array_free_var arr.(e + 1) with
+                  | Some a -> (
+                      match find_decl_idx a with
+                      | Some d_a when d_a <= e && not (used_after arr (e + 1) a)
+                        ->
+                          loop (Int.min s d_a) (e + 1)
+                      | _ -> (s, e))
+                  | None -> (s, e)
+              in
+              loop s e
+            in
+            let is_scope_exit_jump_at idx =
+              if idx >= n then false
+              else
+                match arr.(idx).txt with
+                | Break | Continue -> true
+                | Goto (target, _) -> not (has_label_after arr (idx + 1) target)
+                | _ -> false
+            in
+            let is_valid_interval (s, e) =
+              if (e = n - 1 && not is_top_level) || is_scope_exit_jump_at (e + 1)
+              then false
+              else
+                (* Must not contain switch case/default labels, nor an address
+                   label targeted by a goto outside [s, e]. *)
+                let labels_ok =
+                  let ok = ref true in
+                  for i = s to e do
+                    match arr.(i).txt with
+                    | Label (CaseInt _ | CaseStr _ | Default _) -> ok := false
+                    | Label (Address lbl) ->
+                        for j = 0 to n - 1 do
+                          if j < s || j > e then
+                            if
+                              List.mem (stmt_gotos arr.(j)) lbl ~equal:Int.equal
+                            then ok := false
+                        done
+                    | _ -> ()
+                  done;
+                  !ok
+                in
+                (* No non-Ref variable declared directly inside [s, e] may be
+                   used after e. (Ref variables used after e are hoisted by
+                   hoist_ref_var_decls.) *)
+                let vars_ok =
+                  Array.for_all decls ~f:(fun (d, v) ->
+                      if d < s || d > e then true
+                      else
+                        match v.type_ with
+                        | Type.Ref _ -> true
+                        | _ -> not (used_after arr e v))
+                in
+                labels_ok && vars_ok
+            in
+            let candidates =
+              Hashtbl.to_alist by_end
+              |> List.map ~f:(fun (e, s) -> extend_with_array_frees (s, e))
+              |> List.filter ~f:is_valid_interval
+              |> List.sort ~compare:(fun (s1, e1) (s2, e2) ->
+                  match Int.compare (e1 - s1) (e2 - s2) with
+                  | 0 -> Int.compare s1 s2
+                  | c -> c)
+            in
+            let overlaps (s1, e1) (s2, e2) =
+              (s1 < s2 && s2 <= e1 && e1 < e2)
+              || (s2 < s1 && s1 <= e2 && e2 < e1)
+            in
+            let accepted =
+              List.fold candidates ~init:[] ~f:(fun acc iv ->
+                  if
+                    List.exists acc ~f:(fun iv' ->
+                        Poly.equal iv iv' || overlaps iv iv')
+                  then acc
+                  else iv :: acc)
+            in
+            if List.is_empty accepted then stmts_rev
+            else
+              let rec build_range lo hi intervals =
+                (* Find outermost intervals within [lo, hi]. *)
+                let inside =
+                  List.filter intervals ~f:(fun (s, e) -> s >= lo && e <= hi)
+                in
+                let outermost =
+                  List.filter inside ~f:(fun (s, e) ->
+                      not
+                        (List.exists inside ~f:(fun (s', e') ->
+                             (s' < s && e' >= e) || (s' <= s && e' > e))))
+                  |> List.sort ~compare:(fun (s1, _) (s2, _) ->
+                      Int.compare s1 s2)
+                in
+                let rec emit i acc = function
+                  | [] ->
+                      if i > hi then acc else emit (i + 1) (arr.(i) :: acc) []
+                  | ((s, e) as iv) :: rest ->
+                      if i < s then emit (i + 1) (arr.(i) :: acc) (iv :: rest)
+                      else
+                        let strictly_inside =
+                          List.filter inside ~f:(fun iv' ->
+                              not (Poly.equal iv iv'))
+                        in
+                        let inner_rev = build_range s e strictly_inside in
+                        let blk =
+                          {
+                            txt = Block inner_rev;
+                            addr = arr.(s).addr;
+                            end_addr = arr.(e).end_addr;
+                          }
+                        in
+                        emit (e + 1) (blk :: acc) rest
+                in
+                emit lo [] outermost
+              in
+              build_range 0 (n - 1) accepted
+      in
+      let rec walk_stmt ~is_top_level (s : statement loc) =
+        let txt =
+          match s.txt with
+          | Block stmts ->
+              let stmts =
+                List.rev_map (List.rev stmts) ~f:(walk_stmt ~is_top_level:false)
+              in
+              Block (process_block ~is_top_level stmts)
+          | IfElse (e, s1, s2) ->
+              IfElse
+                ( e,
+                  walk_stmt ~is_top_level:false s1,
+                  walk_stmt ~is_top_level:false s2 )
+          | While (e, body) -> While (e, walk_stmt ~is_top_level:false body)
+          | DoWhile (body, e) -> DoWhile (walk_stmt ~is_top_level:false body, e)
+          | For (init, cond, inc, body) ->
+              For (init, cond, inc, walk_stmt ~is_top_level:false body)
+          | ForEach r ->
+              ForEach { r with body = walk_stmt ~is_top_level:false r.body }
+          | Switch (id, e, body) ->
+              Switch (id, e, walk_stmt ~is_top_level:false body)
+          | txt -> txt
+        in
+        { s with txt }
+      in
+      walk_stmt ~is_top_level:true stmt
+
+let apply_all_transforms func stmt =
   stmt |> convert_ternary_op_to_null_coalescing |> simplify_null_coalescing
   |> recover_null_conditional_assignment |> expand_else_scope |> rename_labels
-  |> recover_loop_initializer |> recognize_foreach |> remove_implicit_array_free
-  |> remove_array_free_for_dead_arrays |> remove_array_free_for_temporary_arrays
-  |> remove_generated_lockpeek |> remove_redundant_return
+  |> recover_loop_initializer |> recognize_foreach
+  |> remove_array_free_for_temporary_arrays |> remove_generated_lockpeek
   |> remove_dummy_variable_assignment |> remove_vardecl_default_rhs
   |> fold_newline_func_to_msg |> remove_optional_arguments
   |> simplify_boolean_expr |> recover_condition_declarations
+  |> recover_nested_blocks func |> remove_implicit_array_free
+  |> remove_array_free_for_dead_arrays |> remove_redundant_return
   |> hoist_ref_var_decls

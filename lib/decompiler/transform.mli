@@ -19,7 +19,7 @@ open Loc
 
 type ast_transform = statement loc -> statement loc
 
-val apply_all_transforms : ast_transform
+val apply_all_transforms : CodeSection.function_t -> ast_transform
 val expand_else_scope : ast_transform
 
 (* Assigns sequential numbers to labels, and removes unnecessary labels. *)

@@ -63,3 +63,38 @@ void Locals(ref CPoint p)
 	'Done';
 }
 
+int NestedBlocks(ref CPoint p)
+{
+	int res;
+	{
+		SPair a;
+		a.A = 1;
+		{
+			SPair b;
+			b.A = 2;
+			res += a.A + b.A;
+		}
+		res += a.A;
+	}
+	{
+		array<int> arr[2];
+		SPair a;
+		arr[0] = 3;
+		a.A = arr[0];
+		res += a.A;
+	}
+	if (p !== NULL) {
+		{
+			ref CPoint q = p;
+			res += q.X;
+		}
+		res += 1;
+	}
+	{
+		SPair tail;
+		tail.A = 4;
+		res += tail.A;
+	}
+	return res;
+}
+
