@@ -363,6 +363,7 @@ class variable_alloc_visitor ctx =
                     expression),
                 _ ) ->
                 ()
+            | Some { node = Ternary _; ty = Ref _; _ }, _ -> ()
             | Some a, Ref (Int | Bool | Float | LongInt | EnumType _)
               when ctx.version >= 1200 ->
                 self#hold_scalar_argument a

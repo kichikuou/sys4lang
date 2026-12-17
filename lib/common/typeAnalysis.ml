@@ -40,12 +40,6 @@ let property_type (p : property) =
 let is_array_literal (e : expression) =
   match e.node with ArrayLiteral _ -> true | _ -> false
 
-(* The type of the object of a struct or an array value, or of a reference
-   to it. *)
-let object_type = function
-  | ((Struct _ | Array _) as t) | Ref ((Struct _ | Array _) as t) -> Some t
-  | _ -> None
-
 class type_analyze_visitor ctx =
   object (self)
     inherit ivisitor as super
@@ -932,33 +926,30 @@ class type_analyze_visitor ctx =
       type_check ctx node Int test;
       check_not_option con;
       check_not_option alt;
-      (* A reference or NULL in a branch makes the result a reference to the
-         object of a branch. *)
-      let object_ref =
-        match (con.ty, alt.ty) with
-        | NullType, t | t, NullType ->
-            Option.map (object_type t) ~f:(fun t -> (t, t))
-        | Ref _, _ | _, Ref _ ->
-            Option.both (object_type con.ty) (object_type alt.ty)
-        | _ -> None
-      in
-      match object_ref with
-      | Some (t, t') ->
-          if not (type_equal t t') then type_error con.ty (Some alt) node;
-          let set_null_type (e : expression) =
-            match e.ty with NullType -> e.ty <- Ref t | _ -> ()
-          in
-          set_null_type con;
-          set_null_type alt;
+      match (con.ty, alt.ty) with
+      | NullType, NullType -> expr.ty <- NullType
+      | ( ((Ref _ | IFace _ | Delegate _ | FuncType _ | TyMethod _ | IMainSystem)
+           as t),
+          NullType ) ->
+          alt.ty <- t;
+          expr.ty <- t
+      | ( NullType,
+          ((Ref _ | IFace _ | Delegate _ | FuncType _ | TyMethod _ | IMainSystem)
+           as t) ) ->
+          con.ty <- t;
+          expr.ty <- t
+      | t, NullType when is_referenceable ctx con ->
+          alt.ty <- Ref t;
           expr.ty <- Ref t
-      | None -> (
-          (match (con.ty, alt.ty) with
-          | Ref _, Ref _ -> ()
-          | Ref _, _ -> maybe_deref ctx con
-          | _, Ref _ -> maybe_deref ctx alt
-          | _, _ -> ());
-          (* A method becomes a delegate. NULL in a branch has the type of a
-             method in the other branch. *)
+      | NullType, t when is_referenceable ctx alt ->
+          con.ty <- Ref t;
+          expr.ty <- Ref t
+      | Ref t, Ref t' ->
+          if not (type_equal t t') then type_error con.ty (Some alt) node;
+          expr.ty <- Ref t
+      | _ -> (
+          maybe_deref ctx con;
+          maybe_deref ctx alt;
           match (con.ty, alt.ty) with
           | TyMethod _, Delegate dg ->
               check_delegate_compatible ctx node dg con;
@@ -966,12 +957,6 @@ class type_analyze_visitor ctx =
           | Delegate dg, TyMethod _ ->
               check_delegate_compatible ctx node dg alt;
               expr.ty <- con.ty
-          | (TyMethod _ as t), NullType ->
-              alt.ty <- t;
-              expr.ty <- t
-          | NullType, (TyMethod _ as t) ->
-              con.ty <- t;
-              expr.ty <- t
           | t, _ ->
               type_check ctx node t alt;
               expr.ty <- t)
@@ -1178,7 +1163,7 @@ class type_analyze_visitor ctx =
           check_array_literal ctx node ty expr
       | Some expr, Ref ty ->
           check_referenceable ctx expr node;
-          maybe_deref ctx expr;
+          (match expr.node with Ternary _ -> () | _ -> maybe_deref ctx expr);
           ref_type_check node ty expr
       | Some expr, t -> check_assign ctx node t expr
       | None, _ -> (

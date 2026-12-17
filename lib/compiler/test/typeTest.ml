@@ -2318,3 +2318,71 @@ let%expect_test "NULL" =
        13 |       Color c = Color::Parse(0) ?? NULL;
                                                ^^^^
     |}]
+
+let%expect_test "ternary ref rules" =
+  v12_test
+    {|
+    interface I { int Area(); };
+    delegate void D();
+    struct S { int n; };
+    void take_ref_int(ref int x) {}
+    void f(bool c, ref int ri1, ref int ri2, int x, ref string rs, string s,
+           ref S ro, S o, ref array<int> ra, ref I i, D d) {
+      // scalar ref & NULL
+      ref int p1 = c ? ri1 : ri2;
+      ref int p2 = c ? ri1 : x;
+      ref int p3 = c ? x : ri1;
+      ref int p4 = c ? ri1 : NULL;
+      ref int p5 = c ? NULL : ri1;
+      ref int p6 = c ? x : NULL;
+      ref int p7 = c ? NULL : x;
+      bool b1 = (c ? ri1 : NULL) === NULL;
+      int v1 = c ? ri1 : ri2;
+      int v2 = (c ? ri1 : x) + 1;
+      int v3 = c ? ri1 : 0;
+      int v4 = c ? 0 : ri1;
+      take_ref_int(c ? ri1 : NULL);
+      take_ref_int(c ? ri1 : 0);
+      ref int bad1 = c ? ri1 : 0;
+      ref int bad2 = c ? 1 : NULL;
+      ref int bad3 = c ? NULL : 1;
+
+      // string ref & NULL
+      ref string ps1 = c ? rs : s;
+      ref string ps2 = c ? rs : NULL;
+      ref string ps3 = c ? s : NULL;
+      string vs1 = (c ? rs : s) + "x";
+      string vs2 = c ? rs : "x";
+      ref string bad4 = c ? rs : "x";
+      ref string bad5 = c ? "x" : NULL;
+
+      // struct / array ref & NULL
+      ref S po1 = c ? ro : o;
+      ref S po2 = c ? o : NULL;
+      int va = (c ? ra : ra)[0];
+
+      // delegate & interface with NULL on either side
+      D d1 = c ? d : NULL;
+      D d2 = c ? NULL : d;
+      ref I i1 = c ? i : NULL;
+      ref I i2 = c ? NULL : i;
+    }
+  |};
+  [%expect
+    {|
+    -:23:15-33: Not an lvalue: c ? ri1 : 0
+       23 |       ref int bad1 = c ? ri1 : 0;
+                          ^^^^^^^^^^^^^^^^^^
+    -:24:30-34: Type error: expected int; got null
+       24 |       ref int bad2 = c ? 1 : NULL;
+                                         ^^^^
+    -:25:33-34: Type error: expected null; got int
+       25 |       ref int bad3 = c ? NULL : 1;
+                                            ^
+    -:33:18-37: Not an lvalue: c ? rs : "x"
+       33 |       ref string bad4 = c ? rs : "x";
+                             ^^^^^^^^^^^^^^^^^^^
+    -:34:35-39: Type error: expected string; got null
+       34 |       ref string bad5 = c ? "x" : NULL;
+                                              ^^^^
+    |}]

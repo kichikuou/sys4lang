@@ -42,18 +42,25 @@ let rec is_lvalue ctx = function
 let is_class_cast (e : expression) =
   match e.node with Cast (Struct _, { ty = IFace _; _ }) -> true | _ -> false
 
+let is_object_type = function
+  | String | Struct _ | Array _ | Delegate _ -> true
+  | _ -> false
+
 (* A value from which a reference can be made: NULL, a reference, this, and
    an lvalue. An interface value refers to an object. AIN v11+ can refer to
    the object that a call returns, and AIN v12 to the other temporary objects
    and to the object of a cast from an interface. *)
-let is_referenceable ctx = function
+let rec is_referenceable ctx = function
   | { ty = NullType | Ref _ | IFace _; _ } -> true
   | { node = This; _ } -> true
-  | { node = Call _; _ } when ctx.version >= 1100 -> true
-  | { node = ArrayLiteral _ | NullCoalesce _ | Ternary _; _ }
-    when ctx.version >= 1200 ->
+  | { node = Call _; ty; _ } when ctx.version >= 1100 && is_object_type ty ->
       true
+  | { node = ArrayLiteral _ | NullCoalesce _; _ } when ctx.version >= 1200 ->
+      true
+  | { node = Ternary (_, a, b); _ } when ctx.version >= 1200 ->
+      is_referenceable ctx a && is_referenceable ctx b
   | e when ctx.version >= 1200 && is_class_cast e -> true
+  | { node = Member (_, _, ClassProperty _); ty; _ } when is_scalar ty -> false
   | e -> is_lvalue ctx e
 
 (* The type of a "?." chain whose value has the type [t] when the root is not
@@ -78,6 +85,10 @@ let rec maybe_deref ctx (e : expression) =
       e.ty <- t
   | { ty = Ref ((Struct _ | Array _) as t); node = NullCond _; _ } -> e.ty <- t
   | { ty = Ref t; node = NullCond _; _ } -> e.ty <- chain_type t
+  | { ty = Ref t; node = Ternary (_, a, b); _ } ->
+      maybe_deref ctx a;
+      maybe_deref ctx b;
+      e.ty <- t
   | { node = Seq (_, e2); _ } ->
       maybe_deref ctx e2;
       e.ty <- e2.ty
@@ -157,17 +168,9 @@ let type_castable (dst : jaf_type) (src : jaf_type) =
   | EnumType _, (Int | LongInt | Bool | EnumType _) -> true
   | _ -> false
 
-(* Checks that the value of [actual] has the type [expected]. A conditional
-   expression of references in a context that needs a value has the values of
-   its branches. *)
+(* Checks that the value of [actual] has the type [expected]. *)
 let type_check ctx parent expected (actual : expression) =
-  (match (expected, actual) with
-  | Ref _, _ -> ()
-  | _, { ty = Ref t; node = Ternary (_, a, b); _ } ->
-      maybe_deref ctx a;
-      maybe_deref ctx b;
-      actual.ty <- t
-  | _ -> maybe_deref ctx actual);
+  (match expected with Ref _ -> () | _ -> maybe_deref ctx actual);
   match actual.ty with
   | Untyped ->
       compiler_bug "tried to type check untyped expression" (Some parent)
@@ -491,7 +494,7 @@ let is_interface_property (p : property) =
 let check_ref_assign ctx parent (lhs : expression) (rhs : expression) =
   (* rhs must be a ref, or an lvalue in order to create a reference to it *)
   check_referenceable ctx rhs parent;
-  maybe_deref ctx rhs;
+  (match rhs.node with Ternary _ -> () | _ -> maybe_deref ctx rhs);
   let rec check (lhs : expression) =
     let check_target = function
       | Ref t -> ref_type_check parent t rhs
