@@ -277,20 +277,20 @@ module Variable = struct
   type t = {
     index : int;
     name : string;
-    name2 : string option;
+    save_name : string option;
     value_type : Type.t;
     initval : initval option;
   }
 
-  (* The name2 of a variable is its name unless the source gives another. The
-     second slot of a two-slot variable has an empty name2. *)
-  let make ?(index = -1) ?name2 name value_type =
-    let name2 =
-      match name2 with
+  (* The save_name of a variable is its name unless the source gives another.
+     The second slot of a two-slot variable has an empty save_name. *)
+  let make ?(index = -1) ?save_name name value_type =
+    let save_name =
+      match save_name with
       | Some n -> n
       | None -> if String.equal name "<void>" then "" else name
     in
-    { index; name; name2 = Some name2; value_type; initval = None }
+    { index; name; save_name = Some save_name; value_type; initval = None }
 end
 
 module Global = struct
@@ -610,12 +610,14 @@ let read_variables buf count =
   let rec read_variables' count index result =
     if count > 0 then
       let name = read_cstring buf in
-      let name2 = if_version_gte buf.ain (12, 0) read_some_cstring None buf in
+      let save_name =
+        if_version_gte buf.ain (12, 0) read_some_cstring None buf
+      in
       let value_type = read_variable_type buf in
       let initval =
         if_version_gte buf.ain (8, 0) (read_initval value_type) None buf
       in
-      let (v : Variable.t) = { index; name; name2; value_type; initval } in
+      let (v : Variable.t) = { index; name; save_name; value_type; initval } in
       read_variables' (count - 1) (index + 1) (v :: result)
     else List.rev result
   in
@@ -664,11 +666,13 @@ let read_globals buf count =
   let rec read_globals' count index result =
     if count > 0 then
       let name = read_cstring buf in
-      let name2 = if_version_gte buf.ain (12, 0) read_some_cstring None buf in
+      let save_name =
+        if_version_gte buf.ain (12, 0) read_some_cstring None buf
+      in
       let value_type = read_variable_type buf in
       let group_index = if_version_gte buf.ain (5, 0) read_int 0 buf in
       let (variable : Variable.t) =
-        { index; name; name2; value_type; initval = None }
+        { index; name; save_name; value_type; initval = None }
       in
       let (global : Global.t) = { variable; group_index } in
       read_globals' (count - 1) (index + 1) (global :: result)
@@ -1074,7 +1078,7 @@ let write_variable buf ain (v : Variable.t) =
     | None -> ()
   in
   BB.add_cstring buf v.name;
-  if_version_gte ain (12, 0) (write_string_option buf) () v.name2;
+  if_version_gte ain (12, 0) (write_string_option buf) () v.save_name;
   write_variable_type buf ain v.value_type;
   if_version_gte ain (8, 0) write_variable_initval () v.initval
 
@@ -1092,7 +1096,7 @@ let write_function buf ain (f : Function.t) =
 
 let write_global buf ain (g : Global.t) =
   BinBuffer.add_cstring buf g.variable.name;
-  if_version_gte ain (12, 0) (write_string_option buf) () g.variable.name2;
+  if_version_gte ain (12, 0) (write_string_option buf) () g.variable.save_name;
   write_variable_type buf ain g.variable.value_type;
   if_version_gte ain (5, 0) (BinBuffer.add_int buf) () g.group_index
 
@@ -1364,9 +1368,9 @@ let write_new_global ain (v : Variable.t) =
   add_global_name_index ain.global_by_name v.name index;
   index
 
-let add_global ?name2 ain name group_index =
+let add_global ?save_name ain name group_index =
   let index = Dynarray.length ain.globals in
-  let variable = Variable.make ~index ?name2 name Void in
+  let variable = Variable.make ~index ?save_name name Void in
   let g = Global.create variable group_index in
   Dynarray.add_last ain.globals g;
   add_global_name_index ain.global_by_name name index;
@@ -1497,7 +1501,7 @@ let function_of_hll_function_index ain lib_no fun_no : Function.t =
     {
       index;
       name = arg.name;
-      name2 = None;
+      save_name = None;
       value_type = arg.value_type;
       initval = None;
     }

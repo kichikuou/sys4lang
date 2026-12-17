@@ -58,13 +58,13 @@ val in_class_decl : Decompiled.function_t -> bool
 (** The name of the event whose backing field is [v]. *)
 val event_name : Ain.Variable.t -> string option
 
-(** The argument of the attribute name2 of a member, if the declaration has one.
-*)
-val member_name2 : member -> string option
-
-(** The argument of the attribute name2 of a variable, if the declaration has
+(** The argument of the attribute save_name of a member, if the declaration has
     one. *)
-val name2 : Ain.Variable.t -> string option
+val member_save_name : member -> string option
+
+(** The argument of the attribute save_name of a variable, if the declaration
+    has one. *)
+val save_name : Ain.Variable.t -> string option
 
 (** The struct and the name of the static method [func]. *)
 val static_method : Ain.Function.t -> (Ain.Struct.t * string) option

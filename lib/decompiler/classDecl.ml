@@ -78,12 +78,14 @@ let event_name (v : Ain.Variable.t) =
         ~f:(String.chop_suffix ~suffix:">")
   | _ -> None
 
-let name2 (v : Ain.Variable.t) =
-  if Ain.ain.vers >= 12 && not (String.equal v.name2 v.name) then Some v.name2
+let save_name (v : Ain.Variable.t) =
+  if Ain.ain.vers >= 12 && not (String.equal v.save_name v.name) then
+    Some v.save_name
   else None
 
-let member_name2 = function
-  | Field v | Event (_, v) | Property { backing_field = Some v; _ } -> name2 v.v
+let member_save_name = function
+  | Field v | Event (_, v) | Property { backing_field = Some v; _ } ->
+      save_name v.v
   | Property { backing_field = None; _ } -> None
 
 (* The struct and the name of a static method "Struct::name". A "::" inside

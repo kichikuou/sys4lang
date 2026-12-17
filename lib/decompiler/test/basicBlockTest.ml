@@ -45,7 +45,7 @@ let decompile_test ?(func = [||]) var_types insns =
         Ain.Variable.
           {
             name = Printf.sprintf "var%d" i;
-            name2 = "";
+            save_name = "";
             type_;
             init_val = None;
             group_index = 0;
@@ -370,7 +370,7 @@ let%expect_test "return var1 ?? var2;" =
                           (BinaryOp (EQUALE,
                              (Load
                                 (Var (LocalPage,
-                                   { Ain.Variable.name = "var0"; name2 = "";
+                                   { Ain.Variable.name = "var0"; save_name = "";
                                      type_ = (Type.Ref Type.String);
                                      init_val = None; group_index = 0 }
                                    ))),
@@ -378,13 +378,13 @@ let%expect_test "return var1 ?? var2;" =
                           )),
                        (Load
                           (Var (LocalPage,
-                             { Ain.Variable.name = "var0"; name2 = "";
+                             { Ain.Variable.name = "var0"; save_name = "";
                                type_ = (Type.Ref Type.String); init_val = None;
                                group_index = 0 }
                              ))),
                        (Load
                           (Var (LocalPage,
-                             { Ain.Variable.name = "var1"; name2 = "";
+                             { Ain.Variable.name = "var1"; save_name = "";
                                type_ = (Type.Ref Type.String); init_val = None;
                                group_index = 0 }
                              )))
@@ -425,7 +425,7 @@ let%expect_test "var?.void_method();" =
                      (Option
                         (Load
                            (Var (LocalPage,
-                              { Ain.Variable.name = "var0"; name2 = "";
+                              { Ain.Variable.name = "var0"; save_name = "";
                                 type_ = (Type.Ref (Type.Struct 0));
                                 init_val = None; group_index = 0 }
                               )))),
@@ -478,7 +478,8 @@ let%expect_test "return var?.int_method() ?? 42;" =
                              (Option
                                 (Load
                                    (Var (LocalPage,
-                                      { Ain.Variable.name = "var0"; name2 = "";
+                                      { Ain.Variable.name = "var0";
+                                        save_name = "";
                                         type_ = (Type.Ref (Type.Struct 0));
                                         init_val = None; group_index = 0 }
                                       )))),
@@ -488,7 +489,7 @@ let%expect_test "return var?.int_method() ?? 42;" =
                           (Method (
                              (Load
                                 (Var (LocalPage,
-                                   { Ain.Variable.name = "var0"; name2 = "";
+                                   { Ain.Variable.name = "var0"; save_name = "";
                                      type_ = (Type.Ref (Type.Struct 0));
                                      init_val = None; group_index = 0 }
                                    ))),
@@ -535,7 +536,7 @@ let%expect_test "declarations of struct variables in AIN v12" =
         Ain.Variable.
           {
             name = Printf.sprintf "var%d" i;
-            name2 = "";
+            save_name = "";
             type_ = Type.Struct 0;
             init_val = None;
             group_index = 0;
@@ -605,7 +606,7 @@ let%expect_test "recover nested blocks in AIN v12" =
         Ain.Variable.
           {
             name = Printf.sprintf "var%d" i;
-            name2 = "";
+            save_name = "";
             type_ = Type.Struct 0;
             init_val = None;
             group_index = 0;

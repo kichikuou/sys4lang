@@ -72,7 +72,7 @@ let local_variable ?(location = dummy_location) name ty =
     location;
     array_dim = [];
     is_const = false;
-    name2 = None;
+    save_name = None;
     is_cast_var = false;
     is_private = false;
     kind = LocalVar;

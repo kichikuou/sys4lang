@@ -684,7 +684,7 @@ let patch_allocator ain (base : base_info) (sel : selection) : Layout.allocator
       next_global := i + variable_slots g;
       if i < base.sizes.nr_globals then i
       else if sel.rebuild_globals then (
-        let index = Ain.add_global ?name2:g.name2 ain g.name group in
+        let index = Ain.add_global ?save_name:g.save_name ain g.name group in
         if variable_slots g = 2 then
           ignore (Ain.add_global ain "<void>" group : int);
         index)

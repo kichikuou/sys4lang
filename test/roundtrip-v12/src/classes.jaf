@@ -105,10 +105,10 @@ public:
 
 class CSize {
 public:
-	[name2("w")] int W = 1;
+	[save_name("w")] int W = 1;
 	int H = this.W * 2;
 
-	[name2("id")] string Id { get; set; }
+	[save_name("id")] string Id { get; set; }
 
 	void Put<T>(T v);
 	static T Zero<T>();

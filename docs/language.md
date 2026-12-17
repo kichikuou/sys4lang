@@ -39,7 +39,7 @@ For CLI usage and `.pje` project workflows, see [README.md](../README.md) and [d
 | v7 | Tsumamigui 3 | |
 | v8 | Heartful Maman | Lambdas (`this` access only), HLL-backed `Int`/`Float`/`String` methods, method/lambda callbacks for `Array.Sort`/`Array.Find` |
 | v11 | Beat Valkyrie Ixseal | `array<T>` (1D nestable, `array<ref T>`), array literals, `foreach`/`foreach_r`, properties, `event`, `?.`/`??`, function overloading, lambda variable capture, HLL-backed `Array` and `system`; `lint`, `string(x)`, `jump`/`jumps` removed |
-| v12 | Rance X | Templates, `interface`/`implements`, `is`, `var`, `enum`, `static` methods, member/property initializers, constructor arguments, property/event hooks, `[name2]` attributes, `DG_Func`, HLL-backed `Delegate` |
+| v12 | Rance X | Templates, `interface`/`implements`, `is`, `var`, `enum`, `static` methods, member/property initializers, constructor arguments, property/event hooks, `[save_name]` attributes, `DG_Func`, HLL-backed `Delegate` |
 
 Throughout this manual, version tags mark features that do not apply to every AIN version:
 
@@ -595,14 +595,14 @@ public:
 };
 ```
 
-**`[name2("...")]` attribute `(v12+)`:** Sets the secondary serialization name used when saving/loading globals, member variables, auto-properties, or events. Passing `[name2("")]` on a global variable excludes it from save data:
+**`[save_name("...")]` attribute `(v12+)`:** Sets the serialization name used when saving/loading globals, member variables, auto-properties, or events. Passing `[save_name("")]` on a global variable excludes it from save data:
 
 ```c
-[name2("")] ref int g_tempRef;
+[save_name("")] ref int g_tempRef;
 
 class SaveEntry {
 public:
-    [name2("hp")] int m_hp;
+    [save_name("hp")] int m_hp;
 };
 ```
 

@@ -37,7 +37,7 @@ type varinit = {
   initval: expression option;
 }
 
-let vardecl ?name2 kind is_const type_spec vi =
+let vardecl ?save_name kind is_const type_spec vi =
   {
     name = vi.name;
     location = vi.loc;
@@ -48,12 +48,12 @@ let vardecl ?name2 kind is_const type_spec vi =
     type_spec;
     initval = vi.initval;
     index = None;
-    name2;
+    save_name;
     is_cast_var = false;
   }
 
-let vardecls ?name2 kind is_const type_spec var_list =
-  let vars = List.map (vardecl ?name2 kind is_const type_spec) var_list in
+let vardecls ?save_name kind is_const type_spec var_list =
+  let vars = List.map (vardecl ?save_name kind is_const type_spec) var_list in
   match is_const, type_spec.ty with
   | true, Int ->
     (* If initval is omitted, set it to 0 (for the first constant) or the
@@ -131,10 +131,10 @@ let named_func ?is_static loc typespec f params body =
     ~class_type_params:(type_params f.class_params)
     loc typespec f.qname params body
 
-let name2_of_attributes attrs =
+let save_name_of_attributes attrs =
   List.fold_left
     (fun _ (name, value, loc) ->
-      if String.equal name "name2" then Some value
+      if String.equal name "save_name" then Some value
       else CompileError.raise ("unknown attribute: " ^ name) loc)
     None attrs
 
@@ -239,7 +239,7 @@ let is_hook (a : accessor) = match a.kind with Preset | Postset | Post -> true |
 (* A property or an event of a class. It is auto-implemented, and has a
    backing field, if no accessor has a body. An event with a post hook has
    add and remove accessors even if the source omits them. *)
-let property loc ?name2 ?initval ~is_event type_spec name accessors =
+let property loc ?save_name ?initval ~is_event type_spec name accessors =
   let accessors =
     List.map (fun (kind, body, loc) -> accessor type_spec name kind body loc) accessors
   in
@@ -256,7 +256,7 @@ let property loc ?name2 ?initval ~is_event type_spec name accessors =
   let backing_field =
     if is_auto then
       Some
-        (vardecl ?name2 ClassVar false type_spec
+        (vardecl ?save_name ClassVar false type_spec
            { name = "<" ^ name ^ ">"; loc; dims = []; initval })
     else (
       Option.iter
@@ -264,8 +264,8 @@ let property loc ?name2 ?initval ~is_event type_spec name accessors =
           CompileError.raise
             "initializer of a property with accessor bodies" e.loc)
         initval;
-      if name2 <> None then
-        CompileError.raise "name2 of a property with accessor bodies" loc;
+      if save_name <> None then
+        CompileError.raise "save_name of a property with accessor bodies" loc;
       None)
   in
   { name; is_event; type_spec; accessors; backing_field; is_private = false; loc }
@@ -763,8 +763,8 @@ global_declaration
   : declaration(qualified_name)
     { { $1 with vars = List.map (fun (d : variable) -> { d with kind = GlobalVar }) $1.vars } }
   | attributes declaration(qualified_name)
-    { let name2 = name2_of_attributes $1 in
-      { $2 with vars = List.map (fun (d : variable) -> { d with kind = GlobalVar; name2 }) $2.vars } }
+    { let save_name = save_name_of_attributes $1 in
+      { $2 with vars = List.map (fun (d : variable) -> { d with kind = GlobalVar; save_name }) $2.vars } }
 
 attributes
   : nonempty_list(attribute) { $1 }
@@ -841,7 +841,7 @@ struct_declaration
     { let vars = vardecls ClassVar true $2 $3 in
       MemberDecl { decl_loc=$sloc; typespec=$2; is_const_decls = true; vars } }
   | member_declaration { $1 None }
-  | attributes member_declaration { $2 (name2_of_attributes $1) }
+  | attributes member_declaration { $2 (save_name_of_attributes $1) }
   | declaration_specifiers method_name parameter_list(init_declarator(IDENTIFIER)) opt_body
     { Method (named_func $sloc $1 $2 $3 $4) }
   | STATIC declaration_specifiers method_name parameter_list(init_declarator(IDENTIFIER)) opt_body
@@ -853,18 +853,18 @@ struct_declaration
   ;
 
 (* A declaration that can have attributes. The value is a function of the
-   name2 attribute. *)
+   save_name attribute. *)
 member_declaration
   : declaration_specifiers separated_nonempty_list(COMMA, init_declarator(IDENTIFIER)) SEMICOLON
-    { fun name2 ->
-      let vars = vardecls ?name2 ClassVar false $1 $2 in
+    { fun save_name ->
+      let vars = vardecls ?save_name ClassVar false $1 $2 in
       MemberDecl { decl_loc=$sloc; typespec=$1; is_const_decls = false; vars } }
   | declaration_specifiers IDENTIFIER LBRACE accessor+ RBRACE property_initializer?
-    { fun name2 -> Property (property $sloc ?name2 ?initval:$6 ~is_event:false $1 $2 $4) }
+    { fun save_name -> Property (property $sloc ?save_name ?initval:$6 ~is_event:false $1 $2 $4) }
   | EVENT declaration_specifiers IDENTIFIER SEMICOLON
-    { fun name2 -> Property (property $sloc ?name2 ~is_event:true $2 $3 []) }
+    { fun save_name -> Property (property $sloc ?save_name ~is_event:true $2 $3 []) }
   | EVENT declaration_specifiers IDENTIFIER LBRACE accessor+ RBRACE
-    { fun name2 -> Property (property $sloc ?name2 ~is_event:true $2 $3 $5) }
+    { fun save_name -> Property (property $sloc ?save_name ~is_event:true $2 $3 $5) }
   ;
 
 property_initializer

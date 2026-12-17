@@ -275,8 +275,7 @@ and variable = {
   type_spec : type_specifier;
   mutable initval : expression option;
   mutable index : int option;
-  (* The value of the attribute name2. *)
-  name2 : string option;
+  save_name : string option;
   (* True for the variable of "var x = T(e)" and of "e is T x". *)
   is_cast_var : bool;
 }

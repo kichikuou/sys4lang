@@ -358,7 +358,7 @@ let generated_declaration loc name return params =
             type_spec = type_spec ty;
             initval = None;
             index = None;
-            name2 = None;
+            save_name = None;
             is_cast_var = false;
           });
     body = None;

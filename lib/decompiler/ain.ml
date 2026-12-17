@@ -77,7 +77,7 @@ module Variable = struct
 
   type t = {
     name : string;
-    name2 : string; (* ain v12+ *)
+    save_name : string; (* ain v12+ *)
     type_ : type_t;
     init_val : init_value option;
     group_index : int;
@@ -86,19 +86,23 @@ module Variable = struct
 
   let read br =
     let name = BR.sjis_string br in
-    let name2 = if br.context.version >= 12 then BR.sjis_string br else "" in
+    let save_name =
+      if br.context.version >= 12 then BR.sjis_string br else ""
+    in
     let type_ = read_variable_type br in
     let init_val =
       if br.context.version >= 8 then read_initval br type_ else None
     in
-    { name; name2; type_; init_val; group_index = -1 }
+    { name; save_name; type_; init_val; group_index = -1 }
 
   let read_global br =
     let name = BR.sjis_string br in
-    let name2 = if br.context.version >= 12 then BR.sjis_string br else "" in
+    let save_name =
+      if br.context.version >= 12 then BR.sjis_string br else ""
+    in
     let type_ = read_variable_type br in
     let group_index = if br.context.version >= 5 then BR.int br else -1 in
-    { name; name2; type_; init_val = None; group_index }
+    { name; save_name; type_; init_val = None; group_index }
 
   let is_dummy v = String.is_prefix v.name ~prefix:"<dummy"
 end
@@ -245,7 +249,8 @@ module HLL = struct
     let name = BR.sjis_string br in
     (* if (AIN_VERSION_GTE(r->ain, 14, 0)) { ... } *)
     let type_ = Type.create (BR.int br) ~struc:(-1) ~rank:1 in
-    Variable.{ name; name2 = name; type_; init_val = None; group_index = -1 }
+    Variable.
+      { name; save_name = name; type_; init_val = None; group_index = -1 }
 
   type function_t = {
     name : string;

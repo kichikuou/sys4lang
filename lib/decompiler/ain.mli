@@ -24,7 +24,7 @@ module Variable : sig
 
   type t = {
     name : string;
-    name2 : string; (* ain v12+ *)
+    save_name : string; (* ain v12+ *)
     type_ : type_t;
     init_val : init_value option;
     group_index : int;

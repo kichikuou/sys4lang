@@ -2,4 +2,4 @@ int g_Count;
 string g_Name;
 CPoint g_Point;
 ref CPoint g_Ref;
-[name2("saved")] int g_Saved;
+[save_name("saved")] int g_Saved;

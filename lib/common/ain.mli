@@ -50,12 +50,12 @@ module Variable : sig
   type t = {
     index : int;
     name : string;
-    name2 : string option;
+    save_name : string option;
     value_type : Type.t;
     initval : initval option;
   }
 
-  val make : ?index:int -> ?name2:string -> string -> Type.t -> t
+  val make : ?index:int -> ?save_name:string -> string -> Type.t -> t
 end
 
 module Global : sig
@@ -158,7 +158,7 @@ val set_global_type : t -> string -> Type.t -> unit
 val set_global_initval_by_index : t -> int -> Variable.initval -> unit
 val clear_global_initvals : t -> unit
 val write_new_global : t -> Variable.t -> int
-val add_global : ?name2:string -> t -> string -> int -> int
+val add_global : ?save_name:string -> t -> string -> int -> int
 val add_global_group : t -> string -> int
 val nr_global_groups : t -> int
 val get_global_group_name : t -> int -> string

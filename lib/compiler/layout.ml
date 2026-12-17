@@ -48,7 +48,7 @@ let build_allocator ain : allocator =
     method generated_function_index _ name = (Ain.add_function ain name).index
 
     method global_index (g : variable) ~group =
-      let index = Ain.add_global ?name2:g.name2 ain g.name group in
+      let index = Ain.add_global ?save_name:g.save_name ain g.name group in
       if variable_slots g = 2 then
         ignore (Ain.add_global ain "<void>" group : int);
       index
@@ -93,7 +93,7 @@ let jaf_to_ain_variables j_p =
     | [] -> List.rev result
     | x :: xs ->
         let var =
-          Ain.Variable.make ~index ?name2:x.name2 x.name
+          Ain.Variable.make ~index ?save_name:x.save_name x.name
             (jaf_to_ain_type x.type_spec.ty)
         in
         if variable_slots x = 2 then

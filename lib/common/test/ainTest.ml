@@ -119,7 +119,7 @@ let%expect_test "variable types in v11 and v12" =
       Stdio.printf "v%d\n" version;
       List.iter vars ~f:(fun v ->
           pos := !pos + 2 (* name *);
-          if version >= 12 then pos := !pos + 2 (* name2 *);
+          if version >= 12 then pos := !pos + 2 (* save_name *);
           let rec read_type () =
             let data = read_int () in
             let struc = read_int () in

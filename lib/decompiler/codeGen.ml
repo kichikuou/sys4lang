@@ -954,8 +954,8 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       self#println "public:";
       let print_member (m : ClassDecl.member) =
         self#print_indent;
-        Option.iter (ClassDecl.member_name2 m) ~f:(fun name2 ->
-            bprintf out "[name2(\"%s\")] " (escape_dq name2));
+        Option.iter (ClassDecl.member_save_name m) ~f:(fun save_name ->
+            bprintf out "[save_name(\"%s\")] " (escape_dq save_name));
         match m with
         | Field v ->
             self#pr_vardecl out v.v;
@@ -1096,8 +1096,8 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
       let print_group =
         List.iter ~f:(fun (v : variable) ->
             self#print_indent;
-            Option.iter (ClassDecl.name2 v.v) ~f:(fun name2 ->
-                bprintf out "[name2(\"%s\")] " (escape_dq name2));
+            Option.iter (ClassDecl.save_name v.v) ~f:(fun save_name ->
+                bprintf out "[save_name(\"%s\")] " (escape_dq save_name));
             self#pr_vardecl out v.v;
             pr_array_dims out v.dims;
             Option.iter v.initval ~f:(fun e ->

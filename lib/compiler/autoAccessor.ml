@@ -77,7 +77,7 @@ let accessor_body (p : property) (field : variable) (a : accessor) =
                 type_spec = typespec;
                 initval = Some (this_field ());
                 index = None;
-                name2 = None;
+                save_name = None;
                 is_private = false;
               }
             in
