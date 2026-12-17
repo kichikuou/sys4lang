@@ -1045,11 +1045,8 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
           self#with_indent (fun () ->
               (match accessors with
               | Auto kinds ->
-                  (* An event with the hook post has the accessors add and
-                     remove without their declaration. *)
-                  if not p.is_event then (
-                    self#print_indent;
-                    self#println "%s" (accessor_declarations kinds))
+                  self#print_indent;
+                  self#println "%s" (accessor_declarations kinds)
               | Bodies accessors ->
                   List.iter accessors ~f:(fun (k, func) ->
                       self#print_part_body (accessor_keyword k) func));

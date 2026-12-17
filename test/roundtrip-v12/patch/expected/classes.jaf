@@ -59,6 +59,7 @@ public:
 	event DG_Notify Changed;
 	event DG_Notify Moved { add; remove; }
 	event DG_Notify Reset {
+		add; remove;
 		post {
 			this.Value = 0;
 		}

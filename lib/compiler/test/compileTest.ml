@@ -3058,7 +3058,7 @@ let%expect_test "event accessors" =
     class C {
     public:
       int n;
-      event D E { post { this.n = 1; } }
+      event D E { add; remove; post { this.n = 1; } }
       void H(int a) {}
       void F() { this.E += this.H; this.E -= this.H; }
     };

@@ -237,21 +237,11 @@ let accessor (type_spec : type_specifier) prop_name kind body loc =
 let is_hook (a : accessor) = match a.kind with Preset | Postset | Post -> true | _ -> false
 
 (* A property or an event of a class. It is auto-implemented, and has a
-   backing field, if no accessor has a body. An event with a post hook has
-   add and remove accessors even if the source omits them. *)
+   backing field, if no accessor has a body. *)
 let property loc ?save_name ?initval ~is_event type_spec name accessors =
   let accessors =
     List.map (fun (kind, body, loc) -> accessor type_spec name kind body loc) accessors
   in
-  let has kind = List.exists (fun (a : accessor) -> a.kind = kind) accessors in
-  let implied =
-    if is_event && has Post then
-      List.filter_map
-        (fun kind -> if has kind then None else Some (accessor type_spec name kind None loc))
-        [ Add; Remove ]
-    else []
-  in
-  let accessors = implied @ accessors in
   let is_auto = List.for_all (fun (a : accessor) -> is_hook a || a.is_auto) accessors in
   let backing_field =
     if is_auto then

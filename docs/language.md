@@ -713,7 +713,8 @@ public:
         postset { if (oldValue != Count) m_dirty = 1; }
     }
     event Handler Changed {
-        post { m_dirty = 1; }   // implies auto add; remove;
+        add; remove;
+        post { m_dirty = 1; }
     }
 private:
     int m_dirty;
