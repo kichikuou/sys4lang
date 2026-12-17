@@ -689,8 +689,8 @@ private:
 };
 ```
 
-* An event with accessors (`{ add; remove; }` or custom bodies) only allows `+=` and `-=` from outside; `=` and reading the delegate value are disallowed.
-* Auto-implemented events have a backing field that can be invoked (`Changed(2)`) and queried (`Changed.Numof()`); custom-accessor events delegate storage to another member.
+* Outside the declaring class, an event only allows `+=` and `-=`; invoking (`obj.E(args)`), querying (`obj.E.Numof()`), assigning with `=`, and reading the delegate value are disallowed.
+* Inside the declaring class, events without accessors and auto-implemented events expose their backing field for invocation (`Changed(2)`) and queries (`Changed.Numof()`); custom-accessor events have no backing field and delegate storage to another member.
 
 ### Property and Event Hooks `(v12+)`
 

@@ -1605,9 +1605,18 @@ let%expect_test "events" =
       event handler Auto { add; remove; }
       event handler Custom { add { d += value; } remove { d -= value; } }
       handler d;
+      void fire() {
+        Plain = &on_event;
+        Plain();
+        Auto();
+        int n = Auto.Numof();
+      }
     };
     void f(ref C c) {
+      c.Plain += &on_event;
+      c.Plain -= &on_event;
       c.Plain = &on_event;
+      c.Plain();
       c.Auto += &on_event;
       c.Auto();
       c.Auto = &on_event;
@@ -1618,17 +1627,26 @@ let%expect_test "events" =
   |};
   [%expect
     {|
-    -:15:7-25: No set accessor: Auto
-       15 |       c.Auto = &on_event;
+    -:20:7-26: No set accessor: Plain
+       20 |       c.Plain = &on_event;
+                  ^^^^^^^^^^^^^^^^^^^
+    -:21:7-14: No get accessor: Plain
+       21 |       c.Plain();
+                  ^^^^^^^
+    -:23:7-13: No get accessor: Auto
+       23 |       c.Auto();
+                  ^^^^^^
+    -:24:7-25: No set accessor: Auto
+       24 |       c.Auto = &on_event;
                   ^^^^^^^^^^^^^^^^^^
-    -:16:19-25: No get accessor: Auto
-       16 |       handler h = c.Auto;
+    -:25:19-25: No get accessor: Auto
+       25 |       handler h = c.Auto;
                               ^^^^^^
-    -:17:7-15: No get accessor: Custom
-       17 |       c.Custom();
+    -:26:7-15: No get accessor: Custom
+       26 |       c.Custom();
                   ^^^^^^^^
-    -:18:7-18: No set accessor: Auto
-       18 |       c.Auto *= 2;
+    -:27:7-18: No set accessor: Auto
+       27 |       c.Auto *= 2;
                   ^^^^^^^^^^^
     |}]
 

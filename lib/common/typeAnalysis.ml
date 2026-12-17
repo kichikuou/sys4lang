@@ -148,9 +148,17 @@ class type_analyze_visitor ctx =
       | NullCond (_, body) -> self#check_readable body
       | _ -> ()
 
+    (* True if the current function belongs to the class of [obj]. *)
+    method private is_in_class (obj : expression) =
+      match (self#env#current_function, obj.ty) with
+      | Some { class_index = Some i; _ }, (Struct (_, j) | Ref (Struct (_, j)))
+        ->
+          i = j
+      | _ -> false
+
     (* Prepares [e] as the object of a member access or as the callee of a
-       call. An event that has accessors stands for the delegate in its
-       backing field. *)
+       call. Inside the declaring class, an event that has accessors stands
+       for the delegate in its backing field. *)
     method private use_object (e : expression) =
       match e.node with
       | Member
@@ -158,7 +166,7 @@ class type_analyze_visitor ctx =
             _,
             ClassProperty
               ({ is_event = true; backing_field = Some field; _ } as p) )
-        when Option.is_none (find_accessor p Get) ->
+        when Option.is_none (find_accessor p Get) && self#is_in_class obj ->
           e.node <- Member (obj, field.name, ClassVariable field);
           e.ty <- field.type_spec.ty
       | _ -> self#check_readable e
@@ -184,8 +192,10 @@ class type_analyze_visitor ctx =
           let f = List.hd_exn fs in
           expr.node <- Member (obj, name, ClassMethod f);
           expr.ty <- TyMethod (ft_of_fundecl f)
-      | MemberProp { accessors = []; backing_field = Some field; _ } ->
-          (* An event without accessors is a delegate member. *)
+      | MemberProp { accessors = []; backing_field = Some field; _ }
+        when self#is_in_class obj ->
+          (* Inside the declaring class, an event without accessors is a
+             delegate member. *)
           set_variable field
       | MemberProp ({ backing_field = Some field; _ } as p)
         when (match obj.node with This -> true | _ -> false)
@@ -530,6 +540,18 @@ class type_analyze_visitor ctx =
           compile_error "Use <- to assign to an interface reference." node
       | _ -> ());
       match target.node with
+      | Member
+          ( obj,
+            _,
+            ClassProperty
+              { is_event = true; accessors = []; backing_field = Some field; _ }
+          )
+        when match op with PlusAssign | MinusAssign -> true | _ -> false -> (
+          target.node <- Member (obj, field.name, ClassVariable field);
+          self#check_assign_op expr op target rhs;
+          match (target.ty, rhs.ty) with
+          | Delegate _, (TyMethod _ | String) -> expr.ty <- Void
+          | _ -> expr.ty <- rhs.ty)
       | Member (_, _, ClassProperty p) ->
           self#check_property_assign expr op target p rhs
       | _ -> (
