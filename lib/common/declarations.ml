@@ -248,6 +248,10 @@ let register_struct ctx (s : structdecl) =
           if not (String.equal f.name unqualified_name) then
             compile_error "constructor name doesn't match struct name"
               (ASTDeclaration (Function f));
+          if ctx.version < 1200 && not (List.is_empty f.params) then
+            compile_error
+              "constructors with parameters require AIN version 12 or later"
+              (ASTDeclaration (Function f));
           register_method f
       | Destructor f ->
           if not (String.equal f.name ("~" ^ unqualified_name)) then

@@ -1839,7 +1839,7 @@ let%expect_test "conversions without instructions" =
     {|
     delegate void handler();
     void on_event() {}
-    class C { public: C(int n) {} };
+    class C { public: int n; };
     void f(float x, bool b, int n) {
       bool c = x;
       float y = b;
@@ -1847,7 +1847,6 @@ let%expect_test "conversions without instructions" =
       n = b % 2;
       handler h = on_event;
       ref C r = new C(1);
-      r = new C;
     }
   |};
   [%expect
@@ -1870,9 +1869,17 @@ let%expect_test "conversions without instructions" =
     -:11:17-25: new with arguments requires AIN version 12 or later
        11 |       ref C r = new C(1);
                             ^^^^^^^^
-    -:12:11-16: C has no constructor without parameters
-       12 |       r = new C;
-                      ^^^^^
+    |}]
+
+let%expect_test "v11 rejects constructor with parameters" =
+  v11_test {|
+    class C { public: C(int n) {} };
+  |};
+  [%expect
+    {|
+    -:2:23-34: constructors with parameters require AIN version 12 or later
+        2 |     class C { public: C(int n) {} };
+                                  ^^^^^^^^^^^
     |}]
 
 let%expect_test "interface values" =
