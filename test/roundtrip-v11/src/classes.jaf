@@ -29,9 +29,7 @@ public:
 	string Label { get; set; }
 	SPair Pair { get; set; }
 	ref CPoint Origin { get; set; }
-
 	int m_Half;
-
 	event DG_Notify Changed;
 	int Doubled {
 		get {

@@ -28,9 +28,7 @@ public:
 	SPair Pair { get; set; }
 	ref CPoint Origin { get; set; }
 	int Max { get; } = 100;
-
 	int m_Half;
-
 	int Doubled {
 		get {
 			return this.m_Half * 2;
@@ -84,7 +82,6 @@ public:
 	int H;
 	ref IShape Next;
 	array<ref IShape> Shapes;
-
 	string Name { get; }
 	int Size { get; set; }
 
@@ -97,7 +94,6 @@ public:
 class CCircle implements IShape {
 public:
 	int R;
-
 	string Name { get; }
 	int Size { get; set; }
 
@@ -108,7 +104,6 @@ class CSize {
 public:
 	[save_name("w")] int W = 1;
 	int H = this.W * 2;
-
 	[save_name("id")] string Id { get; set; }
 
 	CSize();

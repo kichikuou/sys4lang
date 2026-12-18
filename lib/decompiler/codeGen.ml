@@ -967,20 +967,9 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             self#println "event %a %s;" self#pr_type v.v.type_ name
         | Property p -> self#print_property p
       in
-      (* A blank line separates the member variables from the events and the
-         properties. *)
       let print_members () =
-        let is_field : ClassDecl.member -> bool = function
-          | Field _ -> true
-          | Event _ | Property _ -> false
-        in
         Stack.push current_function (lambda_context struc.initval_lambdas);
-        List.fold decl.members ~init:None ~f:(fun prev m ->
-            Option.iter prev ~f:(fun prev ->
-                if Bool.(is_field m <> is_field prev) then self#print_newline);
-            print_member m;
-            Some m)
-        |> ignore;
+        List.iter decl.members ~f:print_member;
         Stack.pop_exn current_function |> ignore
       in
       (* The name of a method in the declaration of its class. *)
