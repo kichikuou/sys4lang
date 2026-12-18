@@ -111,10 +111,10 @@ public:
 
 	[save_name("id")] string Id { get; set; }
 
-	void Put<T>(T v);
-	static T Zero<T>();
 	CSize();
 	CSize(int W, int H);
+	void Put<T>(T v);
+	static T Zero<T>();
 };
 
 class CBox<T> {

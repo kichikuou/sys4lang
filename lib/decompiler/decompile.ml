@@ -674,17 +674,28 @@ let export ~print_addr decompiled ain_path write_to_file =
         | first :: _ as all when phys_equal first f -> all
         | _ -> [])
   in
-  List.iter decompiled.srcs ~f:(fun (fname, funcs) ->
-      let groups =
-        List.map funcs ~f:instances_of |> List.filter ~f:(Fn.non List.is_empty)
-      in
-      if not (List.is_empty groups) then
-        generate fname (fun pr ->
-            List.iter groups
-              ~f:
-                (pr#print_templates ~instance ~print:(fun func ->
-                     pr#print_function func;
-                     pr#print_newline))));
+  let file_groups =
+    List.filter_map decompiled.srcs ~f:(fun (fname, funcs) ->
+        let groups =
+          List.map funcs ~f:instances_of
+          |> List.filter ~f:(Fn.non List.is_empty)
+        in
+        if List.is_empty groups then None else Some (fname, groups))
+  in
+  let file_groups =
+    if Array.is_empty Ain.ain.fnam then
+      FileName.assign_names
+        ~reserved:[ "constants.jaf"; "classes.jaf"; "globals.jaf" ]
+        ~funcs:(List.map ~f:List.hd_exn) file_groups
+    else file_groups
+  in
+  List.iter file_groups ~f:(fun (fname, groups) ->
+      generate fname (fun pr ->
+          List.iter groups
+            ~f:
+              (pr#print_templates ~instance ~print:(fun func ->
+                   pr#print_function func;
+                   pr#print_newline))));
   generate ~add_to_inc:false "main.inc" (fun pr ->
       pr#print_inc (List.rev !sources));
   let project : CodeGen.project_t =
