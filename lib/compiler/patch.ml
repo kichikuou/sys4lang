@@ -1416,9 +1416,24 @@ let define_with_instances ?(auto_accessors = []) st decls =
   define_declarations st (decls @ List.concat instances) ~auto_accessors;
   (bound decls, List.map instances ~f:bound)
 
-(* The source file of the template of an instance. *)
+(* The source file of the template of an instance: the file of the first
+   function definition outside of a class, or of the class. *)
 let instance_debug_path sources decls =
-  let path = Compile.template_file decls in
+  let file (loc : location) = (fst loc).pos_fname in
+  let path =
+    match
+      List.find_map decls ~f:(function
+        | Function ({ body = Some _; _ } as f) -> Some (file f.loc)
+        | _ -> None)
+    with
+    | Some f -> f
+    | None -> (
+        match
+          List.find_map decls ~f:(function StructDef s -> Some s | _ -> None)
+        with
+        | Some s -> file s.loc
+        | None -> "")
+  in
   Option.value_map ~default:""
     (List.find sources ~f:(fun s -> String.equal s.path path))
     ~f:(fun s -> s.debug_path)

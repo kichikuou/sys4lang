@@ -181,48 +181,16 @@ let generate_code ?eof ctx decls debug_info =
   if ctx.version >= 1100 then CodegenV11.compile ?eof ctx decls debug_info
   else Codegen.compile ?eof ctx decls debug_info
 
-(* The number of a source file named "n.jaf". *)
-let file_number name =
-  let base =
-    Stdlib.Filename.basename (String.tr ~target:'\\' ~replacement:'/' name)
-  in
-  match String.chop_suffix base ~suffix:".jaf" with
-  | Some n when (not (String.is_empty n)) && String.for_all n ~f:Char.is_digit
-    ->
-      Some (Int.of_string n)
-  | _ -> None
-
-(* The source file of the template of an instance: the file of the first
-   function definition outside of a class, or of the class. *)
-let template_file decls =
-  let file (loc : location) = (fst loc).pos_fname in
-  match
-    List.find_map decls ~f:(function
-      | Function ({ body = Some _; _ } as f) -> Some (file f.loc)
-      | _ -> None)
-  with
-  | Some f -> f
-  | None -> (
-      match
-        List.find_map decls ~f:(function StructDef s -> Some s | _ -> None)
-      with
-      | Some s -> file s.loc
-      | None -> "")
-
 (* The order of the code and the EOF instructions. Returns the declarations
    of each file in the order of their code, with their EOF instruction.
 
    Up to AIN v11, the code is in the order of the sources, and each file ends
    with EOF that has the index of its name in the file name table.
 
-   In AIN v12, the file of EOF n is "n.jaf". The files are in the order of
-   their numbers, after the files without a number, and the generated
-   functions follow them without EOF. A file without code has no EOF. An
-   instance of a class template or a function template is a file of its own,
-   and an instance of a delegate template has no code. The first instance of
-   a template in "n.jaf" uses n, and the other instances use the numbers
-   after the numbers of the sources. A source without a number uses the
-   smallest number that no other file uses. *)
+   In AIN v12, there is no file name table. Sources and template instances
+   with code each end with EOF numbered sequentially from 0, followed by the
+   generated functions without EOF. Files without code and delegate template
+   instances have no EOF. *)
 let arrange ctx program : (declaration list * CodeWriter.eof) list =
   if ctx.version < 1200 then
     List.filter_map program ~f:(function
@@ -236,53 +204,25 @@ let arrange ctx program : (declaration list * CodeWriter.eof) list =
             (Option.map (List.hd decls) ~f:(fun d -> ASTDeclaration d))
       | Hll _ -> None)
   else
-    let next =
-      ref
-        (1
-        + List.fold program ~init:(-1) ~f:(fun n -> function
-          | Jaf (name, _) ->
-              Option.value_map (file_number name) ~default:n ~f:(Int.max n)
-          | _ -> n))
-    in
-    let instance_numbers = Hash_set.create (module Int) in
-    let instance_number decls =
-      let n =
-        match file_number (template_file decls) with
-        | Some n when not (Hash_set.mem instance_numbers n) -> n
-        | _ ->
-            let n = !next in
-            Int.incr next;
-            n
-      in
-      Hash_set.add instance_numbers n;
-      n
+    let next_eof = ref 0 in
+    let eof ~has_code =
+      if has_code then (
+        let n = !next_eof in
+        Int.incr next_eof;
+        Some n)
+      else None
     in
     let files =
       List.filter_map program ~f:(function
-        | Jaf (name, decls) -> Some (file_number name, decls)
+        | Jaf (_, decls) -> Some (decls, eof)
         | Instance [ DelegateDef _ ] -> None
-        | Instance decls -> Some (Some (instance_number decls), decls)
+        | Instance decls -> Some (decls, eof)
         | Hll _ | Generated _ -> None)
-      |> List.stable_sort ~compare:(fun (a, _) (b, _) ->
-          Option.compare Int.compare a b)
-    in
-    let used = Hash_set.of_list (module Int) (List.filter_map files ~f:fst) in
-    let rec unused n =
-      if Hash_set.mem used n then unused (n + 1)
-      else (
-        Hash_set.add used n;
-        n)
-    in
-    let eof number ~has_code =
-      if has_code then
-        Some (Option.value_or_thunk number ~default:(fun () -> unused 0))
-      else None
     in
     let generated =
       List.concat_map program ~f:(function Generated decls -> decls | _ -> [])
     in
-    List.map files ~f:(fun (number, decls) -> (decls, eof number))
-    @ [ (generated, fun ~has_code:_ -> None) ]
+    files @ [ (generated, fun ~has_code:_ -> None) ]
 
 let codegen_pass ctx program debug_info =
   List.iter (arrange ctx program) ~f:(fun (decls, eof) ->
