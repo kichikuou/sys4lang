@@ -41,8 +41,8 @@ if ! diff -ru src "$tmp/out"; then
 fi
 
 mkdir "$tmp/patched"
-if ! "$SYS4C" patch --base-ain="$wintmp/roundtrip.ain" --source=patch/fixes.jaf \
-		-o "$wintmp/patched/roundtrip.ain" src/roundtrip.pje; then
+if ! "$SYS4C" patch --base-ain="$wintmp/roundtrip.ain" \
+		-o "$wintmp/patched/roundtrip.ain" src/roundtrip.pje patch/fixes.jaf; then
 	echo "roundtrip-v11: FAIL (patch failed)"
 	exit 1
 fi

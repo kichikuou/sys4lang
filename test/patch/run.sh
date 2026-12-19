@@ -12,8 +12,8 @@ if ! "$SYS4C" compile -o "$BASE_AIN_FILE" "$DIR/main.jaf"; then
     exit 1
 fi
 
-if ! "$SYS4C" patch --base-ain="$BASE_AIN_FILE" --source="$DIR/fixes.jaf" \
-        -o "$AIN_FILE" "$DIR/patch.pje"; then
+if ! "$SYS4C" patch --base-ain="$BASE_AIN_FILE" \
+        -o "$AIN_FILE" "$DIR/patch.pje" "$DIR/fixes.jaf"; then
     echo patch failed
     rm -f "$BASE_AIN_FILE" "$AIN_FILE"
     exit 1

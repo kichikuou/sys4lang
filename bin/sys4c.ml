@@ -104,8 +104,7 @@ let relative_path ~from path =
   | Some p -> String.concat ~sep:"/" (Fpath.segs p)
   | None -> Fpath.to_string path
 
-let do_patch pje_file targets base_ain extra_sources globals keep_crc output
-    use_debug_info =
+let do_patch pje_file patch_files base_ain keep_crc output use_debug_info =
   let pje =
     handle_errors
       (fun () -> PjeLoader.load read_text_file pje_file)
@@ -128,16 +127,16 @@ let do_patch pje_file targets base_ain extra_sources globals keep_crc output
   let files = Hashtbl.create (module String) in
   handle_errors
     (fun () ->
-      List.iter extra_sources ~f:(fun f ->
+      List.iter patch_files ~f:(fun f ->
           if String.is_suffix (String.lowercase f) ~suffix:".hll" then
             CompileError.raise_message
               ("HLL files cannot be patch sources: " ^ f));
-      let extra_paths = List.map extra_sources ~f:realpath in
+      let patch_paths = List.map patch_files ~f:realpath in
       let project_sources =
         List.map (Pje.collect_sources pje) ~f:(function
           | Pje.Jaf f ->
               let selected =
-                List.mem extra_paths
+                List.mem patch_paths
                   (realpath (project_file f))
                   ~equal:String.equal
               in
@@ -165,7 +164,7 @@ let do_patch pje_file targets base_ain extra_sources globals keep_crc output
             | `Hll _ -> None)
       in
       let extra_sources =
-        List.filter_map (List.zip_exn extra_sources extra_paths)
+        List.filter_map (List.zip_exn patch_files patch_paths)
           ~f:(fun (f, abs) ->
             if List.mem project_paths abs ~equal:String.equal then None
             else
@@ -200,7 +199,7 @@ let do_patch pje_file targets base_ain extra_sources globals keep_crc output
       in
       Patch.apply ~base ~pje
         ~sources:(project_sources @ extra_sources)
-        ~targets ~globals ~keep_crc ~read_file ~debug_info;
+        ~keep_crc ~read_file ~debug_info;
       Ain.write_file base output;
       Option.iter debug_info ~f:(fun di ->
           DebugInfo.write_to_file di debug_info_path))
@@ -275,34 +274,21 @@ let cmd_build_pje =
   Cmd.v info Term.(const do_build $ project $ output_dir $ no_debug_info)
 
 let cmd_patch =
-  let doc = "Apply selected source changes to an existing .ain file." in
+  let doc = "Apply patch source files to an existing .ain file." in
   let info = Cmd.info "patch" ~doc in
   let project =
     let doc = "The project file." in
     Arg.(required & pos 0 (some string) None & info [] ~docv:"PROJECT" ~doc)
   in
-  let targets =
-    let doc =
-      "Names of functions, methods, structures, classes, function types, or \
-       delegate types to apply."
-    in
-    Arg.(value & pos_right 0 string [] & info [] ~docv:"TARGET" ~doc)
+  let patch_files =
+    let doc = "Patch source files to apply." in
+    Arg.(non_empty & pos_right 0 string [] & info [] ~docv:"FILE" ~doc)
   in
   let base_ain =
     let doc =
       "The .ain file to patch. Defaults to the .ain file of the project."
     in
     Arg.(value & opt (some string) None & info [ "base-ain" ] ~docv:"FILE" ~doc)
-  in
-  let sources =
-    let doc = "A patch source file to apply. Can be repeated." in
-    Arg.(value & opt_all string [] & info [ "source" ] ~docv:"FILE" ~doc)
-  in
-  let globals =
-    let doc =
-      "Add new globals and global groups, and rebuild global initialization."
-    in
-    Arg.(value & flag & info [ "globals" ] ~doc)
   in
   let keep_crc =
     let doc = "Keep the CRC values of the replaced functions." in
@@ -321,8 +307,8 @@ let cmd_patch =
   in
   Cmd.v info
     Term.(
-      const do_patch $ project $ targets $ base_ain $ sources $ globals
-      $ keep_crc $ output $ debug_info)
+      const do_patch $ project $ patch_files $ base_ain $ keep_crc $ output
+      $ debug_info)
 
 let cmd =
   let doc = "System 4 Compiler" in

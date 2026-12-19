@@ -50,9 +50,8 @@ let print_code ain ~from =
     Dasm.next dasm
   done
 
-let patch ?(targets = []) ?(globals = false) ?(keep_crc = false)
-    ?(selected = []) ?(extras = []) ?debug_info ?minor_version ?(quiet = false)
-    base project =
+let patch ?(keep_crc = false) ?(selected = []) ?(extras = []) ?debug_info
+    ?minor_version ?(quiet = false) base project =
   let pje = Pje.default_pje "test.pje" Pje.UTF8 in
   pje.ain_version <- Ain.version base;
   pje.ain_minor_version <-
@@ -78,7 +77,7 @@ let patch ?(targets = []) ?(globals = false) ?(keep_crc = false)
   let files = project @ extras in
   let start = Ain.code_size base in
   try
-    Patch.apply ~base ~pje ~sources ~targets ~globals ~keep_crc
+    Patch.apply ~base ~pje ~sources ~keep_crc
       ~read_file:(fun s ->
         List.Assoc.find_exn files ~equal:String.equal s.Patch.path)
       ~debug_info;
@@ -164,15 +163,15 @@ int main() {
 let base () = build [ ("base.jaf", base_src) ]
 let edit ~pattern ~with_ = String.substr_replace_first base_src ~pattern ~with_
 
-let%expect_test "replace a function by name" =
+let%expect_test "replace a function with a patch file" =
   let ain = base () in
   let nr_functions = Ain.nr_functions ain in
-  let project =
-    [
-      ("base.jaf", edit ~pattern:"return value * 2;" ~with_:"return value * 3;");
-    ]
-  in
-  patch ain project ~targets:[ "calc" ];
+  let fixes = {|
+int calc(int value) {
+    return value * 3;
+}
+|} in
+  patch ain [ ("base.jaf", base_src) ] ~extras:[ ("fixes.jaf", fixes) ];
   print_function ain "calc";
   printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
   [%expect
@@ -189,7 +188,7 @@ let%expect_test "replace a function by name" =
     functions: 6 -> 6
     |}]
 
-let%expect_test "add a function and rename parameters with --source" =
+let%expect_test "add a function and rename parameters" =
   let ain = base () in
   let fixes =
     {|
@@ -228,17 +227,23 @@ int adjust(int value) {
 
 let%expect_test "--keep-crc keeps the CRC of replaced functions" =
   let crc ain name = (Option.value_exn (Ain.get_function ain name)).crc in
-  let project =
-    [
-      ("base.jaf", edit ~pattern:"return value * 2;" ~with_:"return value - 2;");
-    ]
-  in
+  let fixes = {|
+int calc(int value) {
+    return value - 2;
+}
+|} in
   let ain = base () in
   let original = crc ain "calc" in
-  patch ain project ~targets:[ "calc" ] ~quiet:true;
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~extras:[ ("fixes.jaf", fixes) ]
+    ~quiet:true;
   printf "default: %b\n" (Int32.equal original (crc ain "calc"));
   let ain = base () in
-  patch ain project ~targets:[ "calc" ] ~keep_crc:true ~quiet:true;
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~extras:[ ("fixes.jaf", fixes) ]
+    ~keep_crc:true ~quiet:true;
   printf "keep_crc: %b\n" (Int32.equal original (crc ain "calc"));
   [%expect {|
     default: false
@@ -261,7 +266,8 @@ float calc(int value) {
         4 | }
     |}]
 
-let%expect_test "--source bodies take priority over the project" =
+let%expect_test "patch file bodies take priority over unselected project files"
+    =
   let ain = base () in
   let project =
     [ ("base.jaf", edit ~pattern:"return value * 2;" ~with_:"return 100;") ]
@@ -271,7 +277,7 @@ int calc(int value) {
     return 200;
 }
 |} in
-  patch ain project ~targets:[ "calc" ] ~extras:[ ("fixes.jaf", fixes) ];
+  patch ain project ~extras:[ ("fixes.jaf", fixes) ];
   [%expect
     {|
     166: FUNC calc
@@ -282,7 +288,7 @@ int calc(int value) {
     188: ENDFUNC calc
     |}]
 
-let%expect_test "same function in two --source files" =
+let%expect_test "same function in two patch files" =
   let ain = base () in
   let fix = {|
 int calc(int value) {
@@ -292,19 +298,17 @@ int calc(int value) {
   patch ain
     [ ("base.jaf", base_src) ]
     ~extras:[ ("a.jaf", fix); ("b.jaf", fix) ];
-  [%expect {| Function calc is defined in both a.jaf and b.jaf |}]
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~selected:[ "base.jaf" ]
+    ~extras:[ ("a.jaf", fix) ];
+  [%expect
+    {|
+    Function calc is defined in both a.jaf and b.jaf
+    Function calc is defined in both base.jaf and a.jaf
+    |}]
 
-let%expect_test "same function in two project files" =
-  let ain = base () in
-  let dup = {|
-int calc(int value) {
-    return 200;
-}
-|} in
-  patch ain [ ("base.jaf", base_src); ("dup.jaf", dup) ] ~targets:[ "main" ];
-  [%expect {| Function calc is defined in both base.jaf and dup.jaf |}]
-
-let%expect_test "--source replaces a method defined in the class" =
+let%expect_test "patch file replaces a method defined in the class" =
   let ain = base () in
   let project =
     [
@@ -334,7 +338,7 @@ int Counter::scaled(int factor) {
     186: RETURN
     |}]
 
-let%expect_test "project file selected with --source" =
+let%expect_test "project file selected as patch file" =
   let ain = base () in
   let project =
     [
@@ -362,7 +366,7 @@ int calc2(int value) {
     6 calc2: address=172 nr_args=1 vars=[int value]
     |}]
 
-let%expect_test "replace a class with --source" =
+let%expect_test "replace a class with a patch file" =
   let ain = base () in
   let fixes =
     {|
@@ -467,39 +471,25 @@ public:
     174: ENDFUNC Counter@2
     |}];
   let ain = base () in
-  patch ain
-    [ ("base.jaf", base_src) ]
-    ~targets:[ "Counter::scaled" ]
-    ~extras:[ ("fixes.jaf", fixes) ];
-  [%expect
+  let method_fix =
     {|
-    base.jaf:19:1-21:2: scaled is not declared in class Counter
-       19 | int Counter::scaled(int factor) {
-       20 |     return value * factor;
-       21 | }
-    |}]
-
-let%expect_test "select a project method of a replaced class" =
-  let ain = base () in
-  let fixes =
-    {|
-class Counter {
-public:
-    int value;
-    Counter();
-    int scaled(int factor);
-};
+int Counter::scaled(int factor) {
+    return value * factor;
+}
 |}
   in
   patch ain
     [ ("base.jaf", base_src) ]
-    ~targets:[ "Counter::scaled" ]
-    ~extras:[ ("fixes.jaf", fixes) ]
-    ~quiet:true;
-  print_function ain "Counter@scaled";
-  [%expect {| 3 Counter@scaled: address=172 nr_args=1 vars=[int factor] |}]
+    ~extras:[ ("fixes.jaf", fixes); ("method.jaf", method_fix) ];
+  [%expect
+    {|
+    method.jaf:2:1-4:2: scaled is not declared in class Counter
+        2 | int Counter::scaled(int factor) {
+        3 |     return value * factor;
+        4 | }
+    |}]
 
-let%expect_test "replace globals with --source" =
+let%expect_test "replace globals with a patch file" =
   let src =
     {|
 int a, b;
@@ -523,7 +513,7 @@ int main() { return a + b + c; }
                 ^^^^^
     |}]
 
-let%expect_test "duplicate declarations in --source files" =
+let%expect_test "duplicate declarations in patch files" =
   let src = {|
 int a;
 class C { int x; };
@@ -539,6 +529,10 @@ int main() { return a; }
       [
         ("fix1.jaf", "class C { int x; };"); ("fix2.jaf", "class C { int x; };");
       ];
+  patch ain
+    [ ("base.jaf", src) ]
+    ~selected:[ "base.jaf" ]
+    ~extras:[ ("fix.jaf", "class C { int x; };") ];
   [%expect
     {|
     fix2.jaf:1:5-10: duplicate global definition
@@ -547,31 +541,32 @@ int main() { return a; }
     fix2.jaf:1:1-20: C is already declared
         1 | class C { int x; };
             ^^^^^^^^^^^^^^^^^^^
+    fix.jaf:1:1-20: C is already declared
+        1 | class C { int x; };
+            ^^^^^^^^^^^^^^^^^^^
     |}]
 
 let%expect_test "methods" =
   let ain = base () in
-  let project =
-    [
-      ( "base.jaf",
-        edit ~pattern:"return value * factor;" ~with_:"return value + factor;"
-        ^ {|
-void Counter::reset() {
-    value = 0;
-}
-|} );
-    ]
-  in
-  patch ain project ~targets:[ "Counter::scaled" ] ~quiet:true;
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~extras:
+      [
+        ( "scaled.jaf",
+          "int Counter::scaled(int factor) { return value + factor; }" );
+      ]
+    ~quiet:true;
   print_function ain "Counter@scaled";
-  patch ain project ~targets:[ "Counter::reset" ];
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~extras:[ ("reset.jaf", "void Counter::reset() {\n    value = 0;\n}") ];
   [%expect
     {|
     3 Counter@scaled: address=172 nr_args=1 vars=[int factor]
-    base.jaf:27:1-29:2: reset is not declared in class Counter
-       27 | void Counter::reset() {
-       28 |     value = 0;
-       29 | }
+    reset.jaf:1:1-3:2: reset is not declared in class Counter
+        1 | void Counter::reset() {
+        2 |     value = 0;
+        3 | }
     |}]
 
 let%expect_test "add a constructor and a destructor" =
@@ -583,10 +578,8 @@ public:
 |} in
   let ain = build [ ("base.jaf", src) ] in
   print_struct ain "Buffer";
-  let project =
-    [
-      ( "base.jaf",
-        {|
+  let class_decl =
+    {|
 class Buffer {
 public:
     array@int values[16];
@@ -594,34 +587,35 @@ public:
     Buffer();
     ~Buffer();
 };
+|}
+  in
+  let ctors =
+    {|
 Buffer::Buffer() { size = 16; }
 Buffer::~Buffer() { size = 0; }
 |}
-      );
-    ]
   in
-  patch ain project ~targets:[ "Buffer::Buffer" ];
-  let ctor_only =
-    [
-      ( "base.jaf",
-        {|
+  patch ain
+    [ ("classes.jaf", class_decl); ("ctors.jaf", ctors) ]
+    ~selected:[ "ctors.jaf" ];
+  let ctor_only_class =
+    {|
 class Buffer {
 public:
     array@int values[16];
     Buffer();
 };
-Buffer::Buffer() {}
 |}
-      );
-    ]
   in
-  patch ain ctor_only ~targets:[ "Buffer::Buffer" ];
-  patch ain project ~targets:[ "Buffer"; "Buffer::Buffer"; "Buffer::~Buffer" ];
+  patch ain
+    [ ("classes.jaf", ctor_only_class); ("ctors.jaf", "Buffer::Buffer() {}") ]
+    ~selected:[ "ctors.jaf" ];
+  patch ain [ ("base.jaf", src) ] ~extras:[ ("fixes.jaf", class_decl ^ ctors) ];
   print_struct ain "Buffer";
   [%expect
     {|
     0 Buffer: members=[array<int> values] constructor=Buffer@0 destructor=-
-    base.jaf:2:1-8:3: New members of Buffer require selecting Buffer
+    classes.jaf:2:1-8:3: New members of Buffer require Buffer to be in a patch file
         2 | class Buffer {
         3 | public:
         4 |     array@int values[16];
@@ -629,7 +623,7 @@ Buffer::Buffer() {}
         6 |     Buffer();
         7 |     ~Buffer();
         8 | };
-    base.jaf:2:1-6:3: Buffer and Buffer::Buffer must be selected together
+    classes.jaf:2:1-6:3: Buffer and Buffer::Buffer must be patched together
         2 | class Buffer {
         3 | public:
         4 |     array@int values[16];
@@ -680,25 +674,25 @@ functype int Callback(ref Item item);
   patch ain [ ("base.jaf", base_src); ("types.jaf", types) ];
   patch ain
     [ ("base.jaf", base_src); ("types.jaf", types) ]
-    ~targets:[ "Item"; "Container"; "Callback" ];
+    ~selected:[ "types.jaf" ];
   print_struct ain "Item";
   print_struct ain "Container";
   [%expect
     {|
-    No patch targets specified
+    No patch files specified
     1 Item: members=[int value] constructor=- destructor=-
     2 Container: members=[Item item] constructor=- destructor=-
     |}];
   let ain = base () in
   patch ain
     [ ("base.jaf", base_src); ("types.jaf", types) ]
-    ~targets:[ "Item"; "Callback" ];
+    ~extras:[ ("fixes.jaf", "int calc(int v) { return v; }") ];
   [%expect
     {|
-    types.jaf:6:1-8:3: New struct Container must be selected
-        6 | struct Container {
-        7 |     Item item;
-        8 | };
+    types.jaf:2:1-4:3: New struct Item must be in a patch file
+        2 | struct Item {
+        3 |     int value;
+        4 | };
     |}]
 
 let%expect_test "add a delegate" =
@@ -733,7 +727,7 @@ public:
       );
     ]
   in
-  patch ain project ~targets:[ "Buffer" ];
+  patch ain project ~selected:[ "base.jaf" ];
   print_struct ain "Buffer";
   [%expect
     {|
@@ -759,7 +753,7 @@ public:
       );
     ]
   in
-  patch ain project ~targets:[ "Buffer" ];
+  patch ain project ~selected:[ "base.jaf" ];
   [%expect
     {|
     base.jaf:2:1-6:3: Existing members of Buffer must keep their name, type, and order
@@ -788,7 +782,7 @@ float f;
       );
     ]
   in
-  patch ain project ~globals:true;
+  patch ain project ~selected:[ "base.jaf" ];
   print_globals ain;
   [%expect
     {|
@@ -805,17 +799,17 @@ float f;
     2 G.string s = "x"
     3 float f
     |}];
-  patch ain [ ("base.jaf", "int a; float f;") ] ~globals:true;
-  patch ain [ ("base.jaf", src) ] ~targets:[ "a" ];
+  patch ain [ ("base.jaf", "int a; float f;") ] ~selected:[ "base.jaf" ];
   [%expect
     {|
     base.jaf:1:14-15: Global f does not match the base AIN
         1 | int a; float f;
                          ^
-    Globals cannot be selected by name; use --globals: a
     |}];
   let ain = build [ ("base.jaf", src) ] in
-  patch ain [ ("base.jaf", src ^ "globalgroup G { int b; }") ] ~globals:true;
+  patch ain
+    [ ("base.jaf", src ^ "globalgroup G { int b; }") ]
+    ~selected:[ "base.jaf" ];
   [%expect
     {|
     base.jaf:4:1-25: Global groups require AIN version 5 or later
@@ -826,33 +820,22 @@ float f;
 let%expect_test "references to declarations not in the base AIN" =
   let ain = base () in
   let project =
-    [
-      ( "base.jaf",
-        edit ~pattern:"return value * 2;" ~with_:"return helper(value);"
-        ^ {|
-int helper(int x) { return x; }
-|} );
-    ]
+    [ ("base.jaf", base_src ^ "\nint helper(int x) { return x; }\n") ]
   in
-  patch ain project ~targets:[ "calc" ];
+  patch ain project
+    ~extras:[ ("fixes.jaf", "int calc(int value) { return helper(value); }") ];
   [%expect
     {|
-    base.jaf:5:12-18: Undefined variable: helper
-    helper is declared in the project but is not in the base AIN. Select it to add it.
-        5 |     return helper(value);
-                       ^^^^^^
+    fixes.jaf:1:30-36: Undefined variable: helper
+    helper is declared in the project but is not in the base AIN. Include its definition in a patch file to add it.
+        1 | int calc(int value) { return helper(value); }
+                                         ^^^^^^
     |}]
 
 let%expect_test "unselected changes to globals and members" =
   let ain = base () in
-  let project =
-    [
-      ( "base.jaf",
-        edit ~pattern:"return value * 2;" ~with_:"return value;"
-        ^ "int g_new;\n" );
-    ]
-  in
-  patch ain project ~targets:[ "calc" ];
+  let project = [ ("base.jaf", base_src ^ "int g_new;\n") ] in
+  patch ain project ~extras:[ ("fixes.jaf", "int calc(int v) { return v; }") ];
   let project =
     [
       ( "base.jaf",
@@ -860,18 +843,24 @@ let%expect_test "unselected changes to globals and members" =
       );
     ]
   in
-  patch ain project ~targets:[ "calc" ];
+  patch ain project ~extras:[ ("fixes.jaf", "int calc(int v) { return v; }") ];
   let src = "int a;\nvoid f() {}\n" in
   let ain = build ~version:(5, 0) [ ("base.jaf", src) ] in
-  patch ain [ ("base.jaf", src ^ "globalgroup G {}\n") ] ~targets:[ "f" ];
-  patch ain [ ("base.jaf", "int b;\nvoid f() {}\n") ] ~targets:[ "f" ];
-  patch ain [ ("base.jaf", "void f() {}\n") ] ~targets:[ "f" ];
+  patch ain
+    [ ("base.jaf", src ^ "globalgroup G {}\n") ]
+    ~extras:[ ("fixes.jaf", "void f() {}") ];
+  patch ain
+    [ ("base.jaf", "int b;\nvoid f() {}\n") ]
+    ~extras:[ ("fixes.jaf", "void f() {}") ];
+  patch ain
+    [ ("base.jaf", "void f() {}\n") ]
+    ~extras:[ ("fixes.jaf", "void f() {}") ];
   [%expect
     {|
-    base.jaf:26:5-10: New global g_new requires --globals
+    base.jaf:26:5-10: New global g_new must be in a patch file
        26 | int g_new;
                 ^^^^^
-    base.jaf:8:1-14:3: New members of Counter require selecting Counter
+    base.jaf:8:1-14:3: New members of Counter require Counter to be in a patch file
         8 | class Counter {
         9 | public:
        10 |     int value;
@@ -879,7 +868,7 @@ let%expect_test "unselected changes to globals and members" =
        12 |     Counter();
        13 |     int scaled(int factor);
        14 | };
-    base.jaf:3:1-17: New global group G requires --globals
+    base.jaf:3:1-17: New global group G must be in a patch file
         3 | globalgroup G {}
             ^^^^^^^^^^^^^^^^
     base.jaf:1:5-6: Global b does not match the base AIN
@@ -896,10 +885,10 @@ int Twice(ref int self);
 int main() { int i = 2; return i.Twice(); }
 |} in
   let ain = build ~version:(8, 0) [ ("Int.hll", hll); ("base.jaf", src) ] in
-  patch ain [ ("Int.hll", hll); ("base.jaf", src) ] ~targets:[ "main" ];
+  patch ain [ ("Int.hll", hll); ("base.jaf", src) ] ~selected:[ "base.jaf" ];
   patch ain
     [ ("Int.hll", "int Twice(int self);"); ("base.jaf", src) ]
-    ~targets:[ "main" ];
+    ~selected:[ "base.jaf" ];
   [%expect
     {|
     076: FUNC main
@@ -966,16 +955,21 @@ int main() { jump label; return 0; }
 |}
   in
   let ain = build ~version:(1, 0) [ ("base.jaf", src) ] in
-  patch ain [ ("base.jaf", src) ] ~targets:[ "f" ] ~quiet:true;
-  patch ain [ ("base.jaf", src) ] ~targets:[ "label" ];
-  patch ain [ ("base.jaf", src) ] ~targets:[ "main" ];
+  patch ain
+    [ ("base.jaf", src) ]
+    ~extras:[ ("fix.jaf", "void f() {}") ]
+    ~quiet:true;
+  patch ain [ ("base.jaf", src) ] ~extras:[ ("fix.jaf", "#label() { f(); }") ];
+  patch ain
+    [ ("base.jaf", src) ]
+    ~extras:[ ("fix.jaf", "int main() { jump label; return 0; }") ];
   [%expect
     {|
-    base.jaf:3:1-18: Scenario labels cannot be patched in AIN version 1
-        3 | #label() { f(); }
+    fix.jaf:1:1-18: Scenario labels cannot be patched in AIN version 1
+        1 | #label() { f(); }
             ^^^^^^^^^^^^^^^^^
-    base.jaf:4:14-25: Scenario labels cannot be patched in AIN version 1
-        4 | int main() { jump label; return 0; }
+    fix.jaf:1:14-25: Scenario labels cannot be patched in AIN version 1
+        1 | int main() { jump label; return 0; }
                          ^^^^^^^^^^^
     |}]
 
@@ -991,7 +985,7 @@ int f() {
   in
   let ain = build ~version:(6, 10) [ ("base.jaf", src) ] in
   let nr_functions = Ain.nr_functions ain in
-  patch ain [ ("base.jaf", src) ] ~targets:[ "f" ] ~quiet:true;
+  patch ain [ ("base.jaf", src) ] ~selected:[ "base.jaf" ] ~quiet:true;
   printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
   [%expect {| functions: 3 -> 4 |}]
 
@@ -1005,7 +999,7 @@ string f() { return "hello"; }
 string f() { return "hello" + "world"; }
 |}) ]
   in
-  patch ain project ~targets:[ "f" ];
+  patch ain project ~selected:[ "base.jaf" ];
   [%expect
     {|
     046: FUNC f
@@ -1060,60 +1054,45 @@ int adjust(int value) {
 let%expect_test "debug information" =
   let debug_info = DebugInfo.create () in
   let ain = build ~debug_info [ ("base.jaf", base_src) ] in
-  let project =
-    [
-      ("base.jaf", edit ~pattern:"return value * 2;" ~with_:"return value * 3;");
-    ]
-  in
+  let calc_fix = {|
+int calc(int value) {
+    return value * 3;
+}
+|} in
   let fixes = {|
 int main() {
     return 0;
 }
 |} in
-  patch ain project ~targets:[ "calc" ]
-    ~extras:[ ("fixes.jaf", fixes) ]
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~extras:[ ("calc.jaf", calc_fix); ("fixes.jaf", fixes) ]
     ~debug_info ~quiet:true;
   Stdio.print_endline (Yojson.Basic.to_string (DebugInfo.to_json debug_info));
   let ain = base () in
-  patch ain project ~targets:[ "calc" ] ~debug_info;
+  patch ain
+    [ ("base.jaf", base_src) ]
+    ~extras:[ ("calc.jaf", calc_fix) ]
+    ~debug_info;
   [%expect
     {|
-    {"version":"alpha-1","sources":["base.jaf","base.jaf","fixes.jaf"],"mappings":[[6,0,5],[50,0,16],[76,0,20],[106,0,24],[172,1,5],[208,2,3]]}
+    {"version":"alpha-1","sources":["base.jaf","calc.jaf","fixes.jaf"],"mappings":[[6,0,5],[50,0,16],[76,0,20],[106,0,24],[172,1,3],[208,2,3]]}
     debug_info.json has mappings past the end of the base AIN code
     |}]
 
 let%expect_test "errors" =
-  let ain = base () in
-  patch ain [ ("base.jaf", base_src) ] ~targets:[ "nothing" ];
-  patch ain [ ("base.jaf", base_src) ] ~targets:[ "Counter::scaled2" ];
-  patch ain
-    [
-      ( "base.jaf",
-        base_src ^ "class C { public: const int MAX = 1; void f(); };" );
-    ]
-    ~targets:[ "C::MAX" ];
-  patch ain
-    [ ("base.jaf", base_src ^ "class C { public: void f(); };") ]
-    ~targets:[ "C::f" ];
-  patch (build ~version:(9, 0) []) [] ~globals:true;
-  [%expect
-    {|
-    Unknown patch target: nothing
-    Unknown patch target: Counter::scaled2
-    Constants cannot be patch targets: C::MAX
-    No definition of C::f found
-    AIN version 9 is not supported
-    |}]
+  patch (build ~version:(9, 0) []) [] ~extras:[ ("fix.jaf", "") ];
+  [%expect {| AIN version 9 is not supported |}]
 
 let%expect_test "AIN minor version" =
   let src = {|
 int main() { return 0; }
 |} in
   let ain = build ~version:(6, 10) [ ("base.jaf", src) ] in
-  patch ain [ ("base.jaf", src) ] ~targets:[ "main" ] ~minor_version:0;
+  patch ain [ ("base.jaf", src) ] ~selected:[ "base.jaf" ] ~minor_version:0;
   patch ain
     [ ("base.jaf", src) ]
-    ~targets:[ "main" ] ~minor_version:20 ~quiet:true;
+    ~selected:[ "base.jaf" ] ~minor_version:20 ~quiet:true;
   printf "%d.%d\n" (Ain.version ain) (Ain.minor_version ain);
   [%expect
     {|
@@ -1159,9 +1138,6 @@ let%expect_test "ain v11 overloads" =
     ~extras:[ ("fix.jaf", "int f(string s) { return 1; }") ]
     ~quiet:true;
   print_overloads ain "f";
-  (* A name selects all overloads. *)
-  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Add" ] ~quiet:true;
-  print_overloads ain "C@Add";
   (* Other parameter types make a new overload. *)
   patch ain
     [ ("base.jaf", v11_src) ]
@@ -1178,40 +1154,33 @@ let%expect_test "ain v11 overloads" =
     code: 324
     7 f(int x): address=252
     8 f(string s): address=330
-    5 C@Add(int n): address=358
-    6 C@Add(int n, int m): address=410
     7 f(int x): address=252
     8 f(string s): address=330
-    9 f(float x): address=466
+    9 f(float x): address=358
     functions: 9 -> 10
     fix.jaf:1:1-31: Signature of f does not match the base AIN
         1 | bool f(int x) { return true; }
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |}]
 
-let%expect_test "ain v11 property accessors" =
-  let ain = build ~version:(11, 0) [ ("base.jaf", v11_src) ] in
-  printf "code: %d\n" (Ain.code_size ain);
-  (* A property name selects its accessors. *)
-  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Count" ] ~quiet:true;
-  print_overloads ain "C@Count::get";
-  print_overloads ain "C@Count::set";
-  (* An accessor is selected by its kind. *)
-  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Twice::get" ] ~quiet:true;
-  print_overloads ain "C@Twice::get";
-  print_overloads ain "C@Twice::set";
-  patch ain [ ("base.jaf", v11_src) ] ~targets:[ "C::Twice::add" ];
-  [%expect
-    {|
-    code: 324
-    1 C@Count::get(): address=330
-    2 C@Count::set(int value): address=356
-    3 C@Twice::get(): address=386
-    4 C@Twice::set(int value): address=100
-    Unknown patch target: C::Twice::add
-    |}]
-
 let%expect_test "ain v11 new properties and events" =
+  let patched_class =
+    {|
+class C {
+public:
+    int Count { get; set; }
+    int Twice {
+        get { return this.Count * 2; }
+        set { this.Count = value / 2; }
+    }
+    int Extra { get; set; }
+    int Half { get { return this.Count / 2; } }
+    event DG Done;
+    void Add(int n);
+    void Add(int n, int m);
+};
+|}
+  in
   let src =
     String.substr_replace_first v11_src ~pattern:"    void Add(int n);"
       ~with_:
@@ -1232,19 +1201,18 @@ let%expect_test "ain v11 new properties and events" =
   in
   (* The backing fields of an auto-implemented property and of an event without
      accessors are new members. *)
-  patch (base ()) project ~targets:[ "g" ];
-  (* New accessors must be selected. *)
-  patch (base ()) project ~targets:[ "C"; "g"; "h" ];
+  patch (base ()) project ~selected:[ "use.jaf" ];
   let ain = base () in
   let nr_functions = Ain.nr_functions ain in
-  patch ain project
-    ~targets:[ "C"; "C::Extra"; "C::Half"; "g"; "h" ]
+  patch ain
+    [ ("base.jaf", v11_src ^ "delegate void DG();") ]
+    ~extras:[ ("fixes.jaf", patched_class ^ "\n" ^ snd use) ]
     ~quiet:true;
   print_struct ain "C";
   printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
   [%expect
     {|
-    base.jaf:2:1-14:3: New members of C require selecting C
+    base.jaf:2:1-14:3: New members of C require C to be in a patch file
         2 | class C {
         3 | public:
         4 |     int Count { get; set; }
@@ -1258,10 +1226,6 @@ let%expect_test "ain v11 new properties and events" =
        12 |     void Add(int n);
        13 |     void Add(int n, int m);
        14 | };
-    use.jaf:1:39-46: Undefined variable: C.Extra
-    C::Extra is declared in the project but is not in the base AIN. Select it to add it.
-        1 | int g(ref C c) { c.Done += &h; return c.Extra + c.Half; }
-                                                  ^^^^^^^
     0 C: members=[int <Count>, int <Extra>, delegate<0> <Done>] constructor=- destructor=-
     functions: 9 -> 14
     |}]
@@ -1278,7 +1242,7 @@ int f(int a) {
   in
   let ain = build ~version:(11, 0) [ ("base.jaf", src) ] in
   let nr_functions = Ain.nr_functions ain in
-  patch ain [ ("base.jaf", src) ] ~targets:[ "f" ] ~quiet:true;
+  patch ain [ ("base.jaf", src) ] ~selected:[ "base.jaf" ] ~quiet:true;
   Ain.function_iter ain ~from:nr_functions ~f:(fun f ->
       printf "%d %s: is_closure=%b\n" f.index f.name f.is_closure);
   [%expect {| 3 <lambda : 2>: is_closure=true |}]
@@ -1306,7 +1270,7 @@ void f(unknown_delegate d) {}
 |}
   in
   let nr_functions = Ain.nr_functions ain in
-  patch ain [ ("base.jaf", project) ] ~targets:[ "C"; "f" ] ~quiet:true;
+  patch ain [ ("base.jaf", project) ] ~selected:[ "base.jaf" ] ~quiet:true;
   printf "functions: %d -> %d\n" nr_functions (Ain.nr_functions ain);
   [%expect {| functions: 2 -> 2 |}]
 
@@ -1324,10 +1288,10 @@ float g() { return Math.Abs(-1.5); }
     [
       ("Math.hll", "float Abs(float x);\nint Abs(int x);\n"); ("base.jaf", src);
     ]
-    ~targets:[ "g" ];
+    ~selected:[ "base.jaf" ];
   patch ain
     [ ("Math.hll", "int Abs(string x);\n"); ("base.jaf", src) ]
-    ~targets:[ "g" ];
+    ~selected:[ "base.jaf" ];
   [%expect
     {|
     060: FUNC g
@@ -1369,8 +1333,9 @@ let%expect_test "ain v12 readonly versions" =
   let run ~keep_crc =
     let ain = build_v12 (src "return this.n;") in
     add_readonly_version ain "C@Get";
-    patch ain ~quiet:true ~keep_crc ~targets:[ "C::Get" ]
-      (v12_project (src "int m = this.n; return m;"));
+    patch ain ~quiet:true ~keep_crc
+      ~extras:[ ("fix.jaf", "int C::Get() { int m = this.n; return m; }") ]
+      (v12_project (src "return this.n;"));
     print_versions ain "C@Get"
   in
   (* Both versions run the new code. *)
@@ -1399,7 +1364,9 @@ void f(ref Box<int> b, D<int> d) {}
   Ain.write_delegate ain { d with name = "D<readonly int>" };
   let nr_structs = Ain.nr_structs ain in
   let nr_delegates = Ain.nr_delegates ain in
-  patch ain ~quiet:true ~targets:[ "f" ] (v12_project src);
+  patch ain ~quiet:true
+    ~extras:[ ("fix.jaf", "void f(ref Box<int> b, D<int> d) {}") ]
+    (v12_project src);
   printf "added: %d structs, %d delegates\n"
     (Ain.nr_structs ain - nr_structs)
     (Ain.nr_delegates ain - nr_delegates);
@@ -1439,8 +1406,16 @@ int f(ref I i) { %s }
 let%expect_test "ain v12 vtable slots of the base AIN" =
   (* B is in the slot 2, and the vtable of C has 3 slots. *)
   patch (interface_base ())
-    (v12_project (interface_project "return i.B();"))
-    ~targets:[ "f"; "C" ];
+    (v12_project (interface_project "return 0;"))
+    ~extras:
+      [
+        ( "fix.jaf",
+          {|
+class C implements I { public: int A(); int B(); int D(); };
+int f(ref I i) { return i.B(); }
+|}
+        );
+      ];
   [%expect
     {|
     220: FUNC f
@@ -1490,7 +1465,8 @@ let%expect_test "ain v12 vtable slots of the base AIN" =
 
 let%expect_test "ain v12 methods of existing interfaces" =
   let run interface =
-    patch (interface_base ()) ~quiet:true ~targets:[ "f" ]
+    patch (interface_base ()) ~quiet:true
+      ~extras:[ ("fix.jaf", "int f(ref I i) { return 0; }") ]
       (v12_project (interface_project ~interface "return 0;"))
   in
   run "int B(); int A();";
@@ -1518,41 +1494,53 @@ int f(ref J j) { return 0; }
 |}
       implements
   in
-  let run ?(targets = [ "f" ]) implements =
+  let run ?(extras = [ ("fix.jaf", "int f(ref J j) { return 0; }") ]) implements
+      =
     patch
       (build_v12 (src "I"))
-      ~quiet:true ~targets
+      ~quiet:true ~extras
       (v12_project (src implements))
   in
   run "J, I";
   run "I, J";
-  run ~targets:[ "f"; "C" ] "I, J";
+  run
+    ~extras:
+      [
+        ( "fix.jaf",
+          "class C implements I, J { public: int A(); int B(); };\n\
+           int f(ref J j) { return 0; }" );
+      ]
+    "I, J";
   [%expect
     {|
     base.jaf:4:1-55: Existing interfaces of C must keep their order
         4 | class C implements J, I { public: int A(); int B(); };
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    base.jaf:4:1-55: New interfaces of C require selecting C
+    base.jaf:4:1-55: New interfaces of C require C to be in a patch file
         4 | class C implements I, J { public: int A(); int B(); };
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |}]
 
 let%expect_test "ain v12 new interfaces and enums" =
-  let run targets src =
+  let run ?(selected = []) ?(extras = []) src =
     patch
       (build_v12 "int f() { return 1; }")
-      ~targets ~quiet:true (v12_project src)
+      ~selected ~extras ~quiet:true (v12_project src)
   in
-  run [ "f" ] "interface I { int A(); }; int f() { return 1; }";
-  run [ "f" ] "enum E { A }; int f() { return 1; }";
-  run [ "f"; "I" ] "interface I { int A(); }; int f() { return 1; }";
-  run [ "f"; "E" ] "enum E { A }; int f() { return E::A; }";
+  run
+    ~extras:[ ("fix.jaf", "int f() { return 1; }") ]
+    "interface I { int A(); }; int f() { return 1; }";
+  run
+    ~extras:[ ("fix.jaf", "int f() { return 1; }") ]
+    "enum E { A }; int f() { return 1; }";
+  run ~selected:[ "base.jaf" ] "interface I { int A(); }; int f() { return 1; }";
+  run ~selected:[ "base.jaf" ] "enum E { A }; int f() { return E::A; }";
   [%expect
     {|
-    base.jaf:1:1-26: New interface I must be selected
+    base.jaf:1:1-26: New interface I must be in a patch file
         1 | interface I { int A(); }; int f() { return 1; }
             ^^^^^^^^^^^^^^^^^^^^^^^^^
-    base.jaf:1:1-14: New enum E must be selected
+    base.jaf:1:1-14: New enum E must be in a patch file
         1 | enum E { A }; int f() { return 1; }
             ^^^^^^^^^^^^^
     |}]
@@ -1560,12 +1548,14 @@ let%expect_test "ain v12 new interfaces and enums" =
 let%expect_test "ain v12 existing enums" =
   let ain = build_v12 "enum E { A }; int f() { return E::A; }" in
   print_function ain "E::GetList";
-  (* An enum that is not selected keeps its functions. *)
-  patch ain ~quiet:true ~targets:[ "f" ]
+  (* An enum that is not in a patch file keeps its functions. *)
+  patch ain ~quiet:true
+    ~extras:[ ("fix.jaf", "int f() { return E::B; }") ]
     (v12_project "enum E { A, B }; int f() { return E::B; }");
   print_function ain "E::GetList";
-  patch ain ~quiet:true ~targets:[ "E" ]
-    (v12_project "enum E { A, B }; int f() { return E::A; }");
+  patch ain ~quiet:true
+    ~extras:[ ("fix.jaf", "enum E { A, B };") ]
+    (v12_project "enum E { A }; int f() { return E::A; }");
   print_function ain "E::GetList";
   [%expect
     {|
@@ -1584,7 +1574,9 @@ int f() { return 1; }
   in
   let ain = build_v12 src in
   let nr_functions = Ain.nr_functions ain in
-  patch ain ~quiet:true ~targets:[ "f" ] (v12_project src);
+  patch ain ~quiet:true
+    ~extras:[ ("fix.jaf", "int f() { return 1; }") ]
+    (v12_project src);
   printf "added: %d\n" (Ain.nr_functions ain - nr_functions);
   [%expect {| added: 0 |}]
 
@@ -1605,27 +1597,21 @@ let print_box_methods ain =
     ~f:(print_function ain)
 
 let%expect_test "ain v12 class templates" =
-  let patched = box_src "this.Value = v; this.Value = v;" in
-  let run ?(targets = []) ?(extras = []) project =
+  let run ~extras project =
     let ain = build_v12 (box_src "this.Value = v;") in
-    patch ain ~quiet:true ~targets ~extras (v12_project project);
+    patch ain ~quiet:true ~extras (v12_project project);
     print_box_methods ain
   in
-  (* A target selects the method of all instances in the base AIN. *)
-  run ~targets:[ "Box::Set" ] patched;
-  (* So does a template in a patch file. *)
+  (* A template in a patch file selects all instances in the base AIN. *)
   run
     ~extras:[ ("fix.jaf", "void Box<T>::Set(T v) { this.Value = v; v = v; }") ]
     (box_src "this.Value = v;");
   (* An instance that the base AIN does not have is added. *)
-  run ~targets:[ "f" ]
-    (String.substr_replace_first patched ~pattern:"return 0;"
-       ~with_:"Box<float> b; b.Set(1.0); return 0;");
+  run
+    ~extras:[ ("fix.jaf", "int f() { Box<float> b; b.Set(1.0); return 0; }") ]
+    (box_src "this.Value = v; this.Value = v;");
   [%expect
     {|
-    3 Box<int>@Set: address=212 nr_args=1 vars=[int v]
-    4 Box<string>@Set: address=264 nr_args=1 vars=[string v]
-    Box<float>@Set: none
     3 Box<int>@Set: address=212 nr_args=1 vars=[int v]
     4 Box<string>@Set: address=264 nr_args=1 vars=[string v]
     Box<float>@Set: none
@@ -1644,18 +1630,18 @@ string g() { return Id<string>("s"); }
     body
 
 let%expect_test "ain v12 function templates" =
-  let run targets body =
+  let run ~extras body =
     let ain = build_v12 (id_src "return x;") in
     let nr_functions = Ain.nr_functions ain in
-    patch ain ~quiet:true ~targets (v12_project (id_src body));
+    patch ain ~quiet:true ~extras (v12_project (id_src body));
     printf "added: %d\n" (Ain.nr_functions ain - nr_functions);
     print_function ain "Id<int>";
     print_function ain "Id<string>"
   in
-  (* A target selects all instances in the base AIN. *)
-  run [ "Id" ] "T y = x; return y;";
+  (* A function template in a patch file selects all instances in the base AIN. *)
+  run ~extras:[ ("fix.jaf", "T Id<T>(T x) { T y = x; return y; }") ] "return x;";
   (* An instance in the base AIN is not compiled for its caller. *)
-  run [ "f" ] "return x;";
+  run ~extras:[ ("fix.jaf", "int f() { return Id<int>(1); }") ] "return x;";
   [%expect
     {|
     added: 0
@@ -1666,28 +1652,13 @@ let%expect_test "ain v12 function templates" =
     4 Id<string>: address=118 nr_args=1 vars=[string x]
     |}]
 
-let%expect_test "ain v12 template errors" =
-  let run ?(extras = []) src targets =
-    patch (build_v12 src) ~targets ~extras ~quiet:true (v12_project src)
-  in
-  run (box_src "this.Value = v;") [ "Box<int>::Set" ];
-  run (id_src "return x;") [ "Id<int>" ];
-  run
-    {|
-class Unused<T> { public: void M(); };
-void Unused<T>::M() {}
-int f() { return 1; }
-|}
-    [ "Unused::M" ];
-  run
-    (box_src "this.Value = v;")
+let%expect_test "ain v12 template kind mismatch" =
+  let src = box_src "this.Value = v;" in
+  patch (build_v12 src)
     ~extras:[ ("fix.jaf", "class Box { public: int Value; };") ]
-    [];
+    ~quiet:true (v12_project src);
   [%expect
     {|
-    Unknown patch target: Box<int>::Set
-    Unknown patch target: Id<int>
-    Unused::M has no instances in the base AIN
     fix.jaf:1:1-34: Box is already declared
         1 | class Box { public: int Value; };
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

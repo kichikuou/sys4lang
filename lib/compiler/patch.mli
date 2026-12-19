@@ -35,8 +35,6 @@ val apply :
   base:Ain.t ->
   pje:Pje.t ->
   sources:source list ->
-  targets:string list ->
-  globals:bool ->
   keep_crc:bool ->
   read_file:(source -> string) ->
   debug_info:DebugInfo.t option ->

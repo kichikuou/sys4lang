@@ -31,7 +31,7 @@ open CompileError
    function, and decompiles the code after the last EOF to remaining.jaf.
 
    The base AIN gives the indices and types of the existing entries. The project
-   and the --source files give the declarations that the selected code uses.
+   and the patch files give the declarations that the selected code uses.
    Declarations are bound to the base AIN entries by name, and in AIN v11+,
    where the functions of a name are overloads, functions also by the types of
    their parameters. Selection happens before registration, and identifies a
@@ -195,50 +195,52 @@ let replace_declarations keys project extras =
   in
   let project =
     List.filter_map project ~f:(fun e ->
-        match e.decl with
-        | StructDef s -> (
-            Hash_set.add project_struct_names s.name;
-            match Hashtbl.find ext_structs s.name with
-            | Some (ext_s, ext) ->
-                check_same_kind s.name ~is_template:(is_class_template s)
-                  ~ext_is_template:(is_class_template ext_s) ext;
-                Some ext
-            | None -> Some e)
-        | Function _ ->
-            if
-              List.exists (keys e.decl) ~f:(fun (key, _) ->
-                  Hash_set.mem ext_funcs key)
-            then None
-            else Some e
-        | FuncTypeDef fd ->
-            if Hash_set.mem ext_functypes fd.name then None else Some e
-        | DelegateDef fd -> (
-            match Hashtbl.find ext_delegates fd.name with
-            | Some (ext_fd, ext) ->
-                check_same_kind fd.name
-                  ~is_template:(Declarations.is_template_function fd)
-                  ~ext_is_template:(Declarations.is_template_function ext_fd)
-                  ext;
-                None
-            | None -> Some e)
-        | InterfaceDef i ->
-            if Hash_set.mem ext_interfaces i.name then None else Some e
-        | Enum { name = Some name; _ } ->
-            if Hash_set.mem ext_enums name then None else Some e
-        | Global ds -> Some { e with decl = Global (replace_vars None ds) }
-        | GlobalGroup gg ->
-            Some
-              {
-                e with
-                decl =
-                  GlobalGroup
-                    {
-                      gg with
-                      vardecls =
-                        List.map gg.vardecls ~f:(replace_vars (Some gg.name));
-                    };
-              }
-        | Enum { name = None; _ } -> Some e)
+        if is_selected_source e.src then Some e
+        else
+          match e.decl with
+          | StructDef s -> (
+              Hash_set.add project_struct_names s.name;
+              match Hashtbl.find ext_structs s.name with
+              | Some (ext_s, ext) ->
+                  check_same_kind s.name ~is_template:(is_class_template s)
+                    ~ext_is_template:(is_class_template ext_s) ext;
+                  Some ext
+              | None -> Some e)
+          | Function _ ->
+              if
+                List.exists (keys e.decl) ~f:(fun (key, _) ->
+                    Hash_set.mem ext_funcs key)
+              then None
+              else Some e
+          | FuncTypeDef fd ->
+              if Hash_set.mem ext_functypes fd.name then None else Some e
+          | DelegateDef fd -> (
+              match Hashtbl.find ext_delegates fd.name with
+              | Some (ext_fd, ext) ->
+                  check_same_kind fd.name
+                    ~is_template:(Declarations.is_template_function fd)
+                    ~ext_is_template:(Declarations.is_template_function ext_fd)
+                    ext;
+                  None
+              | None -> Some e)
+          | InterfaceDef i ->
+              if Hash_set.mem ext_interfaces i.name then None else Some e
+          | Enum { name = Some name; _ } ->
+              if Hash_set.mem ext_enums name then None else Some e
+          | Global ds -> Some { e with decl = Global (replace_vars None ds) }
+          | GlobalGroup gg ->
+              Some
+                {
+                  e with
+                  decl =
+                    GlobalGroup
+                      {
+                        gg with
+                        vardecls =
+                          List.map gg.vardecls ~f:(replace_vars (Some gg.name));
+                      };
+                }
+          | Enum { name = None; _ } -> Some e)
   in
   (* Remove the structs and globals that moved into [project]. *)
   let remove_moved_vars (ds : vardecls) =
@@ -269,21 +271,13 @@ let replace_declarations keys project extras =
   in
   project @ extras
 
-(* A template whose instances a target selects: a class template, or a
-   function template or method template by its class and name. *)
-type template =
-  | Class_template of string
-  | Function_template of string option * string
-
 (* The declarations that the patch compiles or adds. [functions] maps the keys
    of functions that are not templates to the declarations whose bodies are
    compiled. [templates] has the classes and the names of the template
-   functions that are selected. [template_targets] has the targets that select
-   only templates, which must have instances in the base AIN. *)
+   functions that are selected. *)
 type selection = {
   functions : (Declarations.function_key, fundecl * source) Hashtbl.t;
   templates : (string option * string) Hash_set.t;
-  mutable template_targets : (string * template list) list;
   structs : string Hash_set.t;
   functypes : string Hash_set.t;
   delegates : string Hash_set.t;
@@ -326,175 +320,6 @@ let select_from_sources (sel : selection) funcs entries =
         | InterfaceDef i -> Hash_set.add sel.interfaces i.name
         | Enum { name = Some name; _ } -> Hash_set.add sel.enums name
         | _ -> ())
-
-(* The names of all declarations, used to resolve target names. A
-   [definitions] value is [None] if no declaration of the function is defined.
-   [functions] maps a class and a name to the keys of the overloads, and
-   [properties] maps a class and the name of a property or an event to the
-   keys of its accessors. *)
-type name_index = {
-  definitions :
-    (Declarations.function_key, (fundecl * source) option) Hashtbl.t;
-  functions :
-    (string option * string, Declarations.function_key list) Hashtbl.t;
-  properties : (string * string, Declarations.function_key list) Hashtbl.t;
-  struct_decls : (string, structdecl) Hashtbl.t;
-  functype_names : string Hash_set.t;
-  delegate_names : string Hash_set.t;
-  interface_names : string Hash_set.t;
-  enum_names : string Hash_set.t;
-  global_names : string Hash_set.t;
-  class_consts : string Hash_set.t;
-}
-
-let build_name_index (sel : selection) keys funcs entries =
-  let idx =
-    {
-      definitions = Hashtbl.Poly.create ();
-      functions = Hashtbl.Poly.create ();
-      properties = Hashtbl.Poly.create ();
-      struct_decls = Hashtbl.create (module String);
-      functype_names = Hash_set.create (module String);
-      delegate_names = Hash_set.create (module String);
-      interface_names = Hash_set.create (module String);
-      enum_names = Hash_set.create (module String);
-      global_names = Hash_set.create (module String);
-      class_consts = Hash_set.create (module String);
-    }
-  in
-  (* A function can have only one body, but a body in a selected source
-     overrides the other bodies. *)
-  List.iter funcs ~f:(fun f ->
-      if not (Hashtbl.mem idx.definitions f.key) then
-        Hashtbl.add_multi idx.functions
-          ~key:(f.key.class_name, f.key.name)
-          ~data:f.key;
-      Hashtbl.update idx.definitions f.key ~f:(fun prev ->
-          match (Option.join prev, f.defined) with
-          | Some (_, src), true when not (Hashtbl.mem sel.functions f.key) ->
-              defined_twice f.key src f.entry.src
-          | None, true -> Some (f.fd, f.entry.src)
-          | def, _ -> def));
-  List.iter entries ~f:(fun e ->
-      iter_accessors keys e.decl ~f:(fun class_name p _ key ->
-          Hashtbl.add_multi idx.properties ~key:(class_name, p.name) ~data:key));
-  List.iter entries ~f:(fun e ->
-      match e.decl with
-      | StructDef s ->
-          Hashtbl.set idx.struct_decls ~key:s.name ~data:s;
-          List.iter s.decls ~f:(function
-            | MemberDecl ds when ds.is_const_decls ->
-                List.iter ds.vars ~f:(fun v ->
-                    Hash_set.add idx.class_consts (s.name ^ "::" ^ v.name))
-            | _ -> ())
-      | FuncTypeDef fd -> Hash_set.add idx.functype_names fd.name
-      | DelegateDef fd -> Hash_set.add idx.delegate_names fd.name
-      | InterfaceDef i -> Hash_set.add idx.interface_names i.name
-      | Enum { name = Some name; _ } -> Hash_set.add idx.enum_names name
-      | GlobalGroup gg -> Hash_set.add idx.global_names gg.name
-      | Global _ | Enum { name = None; _ } | Function _ -> ());
-  List.iter entries ~f:(fun e ->
-      List.iter (global_vars_with_group e.decl) ~f:(fun (v, _) ->
-          Hash_set.add idx.global_names v.name));
-  idx
-
-(* Splits the target "C::M" into the name of a class and the name of a member.
-   A class name can contain "::", and so can the name of an accessor, as in
-   "C::P::get". The longest class name is used. *)
-let split_target idx target =
-  let rec find pos found =
-    match String.substr_index target ~pattern:"::" ~pos with
-    | None -> found
-    | Some i ->
-        let qual = String.prefix target i in
-        let found =
-          if Hashtbl.mem idx.struct_decls qual then
-            Some (qual, String.drop_prefix target (i + 2))
-          else found
-        in
-        find (i + 2) found
-  in
-  find 0 None
-
-let select_target (sel : selection) idx target =
-  let template_of_key (key : Declarations.function_key) =
-    match key.class_name with
-    | Some c
-      when Option.exists (Hashtbl.find idx.struct_decls c) ~f:is_class_template
-      ->
-        Class_template c
-    | c -> Function_template (c, key.name)
-  in
-  (* Selects the functions of [keys] that are defined. *)
-  let select keys =
-    let result =
-      List.fold keys ~init:`No_definition ~f:(fun result key ->
-          if Hashtbl.mem sel.functions key then `Selected
-          else
-            match Hashtbl.find idx.definitions key with
-            | Some (Some (fd, src)) ->
-                if key.is_template then
-                  Hash_set.add sel.templates (key.class_name, key.name)
-                else Hashtbl.set sel.functions ~key ~data:(fd, src);
-                `Selected
-            | _ -> result)
-    in
-    if List.for_all keys ~f:(fun key -> key.is_template) then
-      sel.template_targets <-
-        ( target,
-          List.dedup_and_sort ~compare:Poly.compare
-            (List.map keys ~f:template_of_key) )
-        :: sel.template_targets;
-    result
-  in
-  let no_definition () =
-    raise_message (sprintf "No definition of %s found" target)
-  in
-  let unknown () =
-    if Hash_set.mem idx.global_names target then
-      raise_message
-        (sprintf "Globals cannot be selected by name; use --globals: %s" target)
-    else if Hash_set.mem idx.class_consts target then
-      raise_message (sprintf "Constants cannot be patch targets: %s" target)
-    else raise_message (sprintf "Unknown patch target: %s" target)
-  in
-  match split_target idx target with
-  | Some (qual, name) -> (
-      (* A property or event name selects its accessors. *)
-      match
-        ( Hashtbl.find idx.functions (Some qual, name),
-          Hashtbl.find idx.properties (qual, name) )
-      with
-      | Some keys, _ | None, Some keys -> (
-          match select keys with
-          | `Selected -> ()
-          | `No_definition -> no_definition ())
-      | None, None -> unknown ())
-  | None -> (
-      let func =
-        Option.map (Hashtbl.find idx.functions (None, target)) ~f:select
-      in
-      let struct_decl = Hashtbl.find idx.struct_decls target in
-      if Option.exists struct_decl ~f:is_class_template then
-        sel.template_targets <-
-          (target, [ Class_template target ]) :: sel.template_targets;
-      let others =
-        List.filter_map
-          [
-            (Option.is_some struct_decl, sel.structs);
-            (Hash_set.mem idx.functype_names target, sel.functypes);
-            (Hash_set.mem idx.delegate_names target, sel.delegates);
-            (Hash_set.mem idx.interface_names target, sel.interfaces);
-            (Hash_set.mem idx.enum_names target, sel.enums);
-          ]
-          ~f:(fun (found, set) -> if found then Some set else None)
-      in
-      List.iter others ~f:(fun set -> Hash_set.add set target);
-      match func with
-      | Some `Selected -> ()
-      | Some `No_definition when List.is_empty others -> no_definition ()
-      | None when List.is_empty others -> unknown ()
-      | Some `No_definition | None -> ())
 
 (* Removes the bodies that are not selected. Templates keep their bodies.
    Returns the entries without the out-of-class method definitions that have no
@@ -690,7 +515,7 @@ let patch_allocator ain (base : base_info) (sel : selection) : Layout.allocator
         index)
       else
         compile_error
-          (sprintf "New global %s requires --globals" g.name)
+          (sprintf "New global %s must be in a patch file" g.name)
           (ASTVariable g)
 
     method global_group_index (gg : global_group) =
@@ -706,7 +531,7 @@ let patch_allocator ain (base : base_info) (sel : selection) : Layout.allocator
           if sel.rebuild_globals then Ain.add_global_group ain gg.name
           else
             compile_error
-              (sprintf "New global group %s requires --globals" gg.name)
+              (sprintf "New global group %s must be in a patch file" gg.name)
               (ASTDeclaration (GlobalGroup gg))
   end
 
@@ -728,12 +553,12 @@ let number_base_types (ctx : context) (base : base_info) =
   number ctx.enum_numbers
     (Array.init base.sizes.nr_enums ~f:(Ain.get_enum_name ctx.ain))
 
-(* A type that is not in the base AIN must be selected. *)
+(* A type that is not in the base AIN must be in a patch file. *)
 let check_new_types (ctx : context) (base : base_info) (sel : selection) decls =
   let check kind index nr selected name decl =
     if index >= nr && not (Hash_set.mem selected name) then
       compile_error
-        (sprintf "New %s %s must be selected" kind name)
+        (sprintf "New %s %s must be in a patch file" kind name)
         (ASTDeclaration decl)
   in
   let struct_index name = (Hashtbl.find_exn ctx.structs name).index in
@@ -787,8 +612,7 @@ let selected_function_templates (ctx : context) (sel : selection) =
       Hash_set.mem sel.templates (t.class_name, t.name))
 
 (* Makes the instances in the base AIN of the selected templates, which the
-   code may not refer to. A target that selects only templates must select an
-   instance in the base AIN. *)
+   code may not refer to. *)
 let make_selected_instances (ctx : context) (base : base_info) (sel : selection)
     =
   let is_class_template name = Hashtbl.mem ctx.templates.classes name in
@@ -802,21 +626,6 @@ let make_selected_instances (ctx : context) (base : base_info) (sel : selection)
     List.filter (selected_function_templates ctx sel) ~f:(fun e ->
         not (Option.exists (entry_fundecl e).class_name ~f:is_class_template))
   in
-  List.iter sel.template_targets ~f:(fun (target, templates) ->
-      let has_instances = function
-        | Class_template name ->
-            not (List.is_empty (base_class_instances base name))
-        | Function_template (class_name, name) ->
-            List.exists (Hashtbl.data ctx.templates.function_templates)
-              ~f:(fun entries ->
-                List.exists entries ~f:(fun e ->
-                    let t = entry_fundecl e in
-                    Option.equal String.equal t.class_name class_name
-                    && String.equal t.name name
-                    && not (List.is_empty (base_function_instances base t))))
-      in
-      if not (List.exists templates ~f:has_instances) then
-        raise_message (sprintf "%s has no instances in the base AIN" target));
   List.iter class_templates ~f:(fun name ->
       let t = Hashtbl.find_exn ctx.templates.classes name in
       List.iter (base_class_instances base name) ~f:(fun args ->
@@ -1015,8 +824,8 @@ let remove_unbound (ctx : context) unavailable =
     in
     let message =
       sprintf
-        "%s is declared in the project but is not in the base AIN. Select it \
-         to add it."
+        "%s is declared in the project but is not in the base AIN. Include its \
+         definition in a patch file to add it."
         display
     in
     List.iter keys ~f:(fun key -> Hashtbl.set unavailable ~key ~data:message)
@@ -1222,7 +1031,8 @@ let update_structs (ctx : context) (base : base_info) (sel : selection) decls =
             && not struct_selected
           then
             error
-              (sprintf "New interfaces of %s require selecting %s" s.name s.name);
+              (sprintf "New interfaces of %s require %s to be in a patch file"
+                 s.name s.name);
           let project_members = Layout.jaf_to_ain_members s in
           let nb = List.length b.members in
           let keeps_base_members =
@@ -1239,7 +1049,8 @@ let update_structs (ctx : context) (base : base_info) (sel : selection) decls =
                  s.name);
           if List.length project_members > nb && not struct_selected then
             error
-              (sprintf "New members of %s require selecting %s" s.name s.name);
+              (sprintf "New members of %s require %s to be in a patch file"
+                 s.name s.name);
           let members = b.members @ List.drop project_members nb in
           (* AIN version 1 has no S@2. The constructor body allocates the
               member arrays. *)
@@ -1265,8 +1076,7 @@ let update_structs (ctx : context) (base : base_info) (sel : selection) decls =
         then
           let _, name = Util.parse_qualified_name s.name in
           error
-            (sprintf "%s and %s::%s must be selected together" s.name s.name
-               name)
+            (sprintf "%s and %s::%s must be patched together" s.name s.name name)
     | _ -> ())
 
 let base_group_name ain (g : Ain.Global.t) =
@@ -1448,16 +1258,13 @@ let update_function_versions ain (base : base_info) base_functions =
               let name = (Ain.get_function_by_index ain j).name in
               Ain.write_function ain { f with index = j; name }))
 
-let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
-    =
+let apply ~base ~pje ~sources ~keep_crc ~read_file ~debug_info =
   (* Validate the base AIN and the options. *)
   let version = Ain.version base in
   if version < 1 || (version > 8 && version <> 11 && version <> 12) then
     raise_message (sprintf "AIN version %d is not supported" version);
-  if
-    List.is_empty targets && (not globals)
-    && not (List.exists sources ~f:is_selected_source)
-  then raise_message "No patch targets specified";
+  if not (List.exists sources ~f:is_selected_source) then
+    raise_message "No patch files specified";
   set_minor_version base pje;
   Option.iter debug_info ~f:(fun di ->
       match DebugInfo.last_address di with
@@ -1493,29 +1300,26 @@ let apply ~base ~pje ~sources ~targets ~globals ~keep_crc ~read_file ~debug_info
     Declarations.function_keys ctx
       (List.map (project @ extras) ~f:(fun e -> e.decl))
   in
-  (* Replace the project declarations with the --source declarations. *)
+  (* Replace the unselected project declarations with the patch file
+     declarations. *)
   let entries = replace_declarations keys project extras in
-  (* Select the patch targets. *)
+  (* Select the declarations from the patch files. *)
   let sel =
     {
       functions = Hashtbl.Poly.create ();
       templates = Hash_set.Poly.create ();
-      template_targets = [];
       structs = Hash_set.create (module String);
       functypes = Hash_set.create (module String);
       delegates = Hash_set.create (module String);
       interfaces = Hash_set.create (module String);
       enums = Hash_set.create (module String);
       rebuild_globals =
-        globals
-        || List.exists (project @ extras) ~f:(fun e ->
+        List.exists (project @ extras) ~f:(fun e ->
             is_selected_source e.src && declares_globals e.decl);
     }
   in
   let funcs = functions_of keys entries in
   select_from_sources sel funcs entries;
-  let idx = build_name_index sel keys funcs entries in
-  List.iter targets ~f:(select_target sel idx);
   (* Remove the bodies that are not selected. *)
   let entries = strip_bodies sel keys funcs entries in
   let auto_accessors = selected_auto_accessors sel keys entries in

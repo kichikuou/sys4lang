@@ -93,15 +93,15 @@ Options:
 | `--import-as HLL_NAME=NAME` | | Import an `.hll` file under a different name. Can be specified multiple times. |
 | `--input-encoding ENCODING` | `UTF-8` | Input file encoding: `UTF-8` or `Shift_JIS`. |
 
-#### `sys4c patch PROJECT [TARGET...]`
+#### `sys4c patch PROJECT FILE...`
 
-Compile the selected functions and declarations of a project, and append them to an existing `.ain` file. See [docs/patch.md](docs/patch.md) for details.
+Compile one or more `.jaf` patch files and apply them to an existing `.ain` file. See [docs/patch.md](docs/patch.md) for details.
 
 ```sh
-$ sys4c patch src/SengokuRance.pje calculate_score --base-ain SengokuRance.ain -o SengokuRance-patched.ain
+$ sys4c patch src/SengokuRance.pje fixes.jaf --base-ain SengokuRance.ain -o SengokuRance-patched.ain
 ```
 
-`TARGET` is the name of a function, method, or type to apply.
+`FILE` is a `.jaf` file (either in the project or a standalone patch file). Its functions, types, and globals are applied to the base `.ain` file.
 
 Options:
 
@@ -109,8 +109,6 @@ Options:
 |--------|-------------|
 | `--base-ain FILE` | The `.ain` file to patch. Defaults to the `.ain` file of the project. |
 | `-o, --output FILE` | Output `.ain` file path. Defaults to the `.ain` file of the project. |
-| `--source FILE` | A patch source file. Its functions and types are applied, and its declarations replace the project declarations of the same names. Can be specified multiple times. |
-| `--globals` | Add new globals and global groups, and rebuild the initialization of all globals. |
 | `--keep-crc` | Keep the CRC values of the replaced functions. |
 | `--debug-info` | Read and update the `debug_info.json` file. |
 

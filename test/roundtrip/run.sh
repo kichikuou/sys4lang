@@ -48,8 +48,8 @@ fi
 # 4. Patch the .ain and decompile it, moving the replaced functions back to
 #    their original files.
 mkdir "$tmp/patched"
-if ! "$SYS4C" patch --base-ain="$wintmp/roundtrip.ain" --source=patch/fixes.jaf \
-		-o "$wintmp/patched/roundtrip.ain" src/roundtrip.pje; then
+if ! "$SYS4C" patch --base-ain="$wintmp/roundtrip.ain" \
+		-o "$wintmp/patched/roundtrip.ain" src/roundtrip.pje patch/fixes.jaf; then
 	echo "roundtrip: FAIL (patch failed)"
 	exit 1
 fi

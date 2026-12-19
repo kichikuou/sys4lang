@@ -1,10 +1,11 @@
 # Patching an AIN
 
-`sys4c patch` applies selected source changes to an existing AIN. Use it to:
+`sys4c patch` compiles one or more JAF files and applies their declarations to
+an existing AIN. Use it to:
 
 - [replace or add functions and methods](#functions-and-methods);
+- [add members or interfaces to existing classes](#classes);
 - [add types](#types);
-- [add members to existing classes](#classes);
 - [add globals and global groups](#globals);
 - change array sizes of [global](#globals) and [member](#classes) variables;
   and
@@ -36,19 +37,20 @@ compatibility with existing save data, use `sys4c patch`.
 
 ### Distribute a small change
 
-A small change, such as a quality-of-life fix, can be distributed as one
-[patch file](#use-a-patch-file). The patch file contains only the items that
-the change needs, not the full decompiled project. Users can apply it to their
-own AIN, so it is easy to combine with other mods.
+A small change, such as a quality-of-life fix, can be distributed as a
+standalone JAF file. The patch file contains only the items that the change
+needs, not the full decompiled project. Users can apply it to their own AIN, so
+it is easy to combine with other mods.
 
 ## Quick start
 
-You need an AIN and a PJE project. The usual workflow is to edit a function in
-a project produced by `sys4dc`. If needed, create the project with
+You need an AIN and a PJE project. If needed, create the project with
 `sys4dc -o src game.ain`.
 
-Open the generated JAF files, find the function to change, and edit its body.
-For example, change `return value;` in `calculate_score` to:
+### Edit a file in the project
+
+Open a JAF file in the decompiled project, edit a function—for example, change
+`return value;` in `src/score.jaf` to:
 
 ```c
 int calculate_score(int value)
@@ -57,37 +59,19 @@ int calculate_score(int value)
 }
 ```
 
-To patch the original AIN, select the edited function by name:
+Then pass that file to `sys4c patch`:
 
 ```sh
-sys4c patch src/game.pje calculate_score -o game-patched.ain
+sys4c patch src/game.pje src/score.jaf -o game-patched.ain
 ```
 
-Only the selected function is replaced; any other functions in the project that
-have been edited are not included.
+Only the files you pass are compiled; the rest of the project is read only for
+declarations.
 
-Without `-o`, the command overwrites the AIN specified by the project. In that
-case, keep a backup of the original AIN.
+### Or write a standalone patch file
 
-## Select what to patch
-
-Every patch command must select at least one target. There are three ways to
-select targets:
-
-- Write the name of a function or type on the command line, after the PJE path.
-  Globals variables cannot be selected by name. Use a qualified name such as
-  `Counter::scaled` for a method. A name selects all
-  [overloads](#overloads-properties-and-events) of the function.
-- Pass `--globals` to apply the [globals](#globals) in the project.
-- Pass a [patch file](#use-a-patch-file) with `--source`.
-
-The [selection table](#selection) shows what each selection applies.
-
-### Use a patch file
-
-A patch file is a JAF file passed with `--source`. It does not need to be added
-to the PJE. For example, create `fixes.jaf` in the current directory to replace
-`calculate_score` and add a new helper function `adjust_score`:
+You can also put only your changes in a separate JAF file outside the PJE. For
+example, create `fixes.jaf`:
 
 ```c
 int calculate_score(int value)
@@ -104,24 +88,34 @@ int adjust_score(int value)
 Run:
 
 ```sh
-sys4c patch src/game.pje --source fixes.jaf -o game-patched.ain
+sys4c patch src/game.pje fixes.jaf -o game-patched.ain
 ```
 
-`--source` selects every function and type in the file. If the file contains
-global variables, it also acts as `--globals`. The option can be repeated.
+Without `-o`, `sys4c patch` overwrites the AIN specified by the project. In that
+case, keep a backup of the original AIN.
 
-An item in a patch file is used instead of the item of the same name in the
-project. Two `--source` files cannot contain the same item. For example, the
-same class in two patch files is an error.
+## How patch files work
 
-With this, a patch file can contain all of its changes, and the project does
-not need edits.
+`sys4c patch` takes a PJE project followed by one or more JAF files:
 
-### Which to use
+```sh
+sys4c patch src/game.pje file1.jaf [file2.jaf ...] -o game-patched.ain
+```
 
-Edit the project when you maintain the decompiled project as the source of
-truth. Use a patch file when you want to keep all changes of a patch in one
-place, separate from the decompiled project.
+Every function definition, type, and global variable in the passed files is
+applied to the base AIN.
+
+Each passed file can be either:
+
+- **A file in the project**: useful when editing the decompiled project
+  directly. Everything defined in that file is compiled and applied.
+- **A separate file outside the project**: does not need to be added to the
+  PJE. Any declaration in it replaces the declaration of the same name in
+  unselected project files. Useful for keeping a mod's changes in one place
+  without editing the decompiled project.
+
+Two patch files cannot contain the same item. For example, defining the same
+function or class in two patch files is an error.
 
 ## What you can change
 
@@ -132,116 +126,43 @@ added. Otherwise, it is replaced. The return type, as well as the number and
 types of parameters, of the replacement function must match those of the
 original AIN.
 
-Select the function or method by name, or write it in a patch file.
+In AIN version 11 and later, a function matches one in the base AIN if it has
+the same name and parameter types. If its parameter types differ from all
+functions of the same name in the base AIN, it is added as a new overload. The
+return type must match.
 
-In AIN version 11 and later, a function is the same function as in the base AIN
-if it has the same name and parameter types. If its parameter types are different
-from all functions of the same name in the base AIN, the function is added as
-a new overload. The return type must match.
-
-When adding a method, it must be declared in its class. For example, to add
-`void Foo::bar()`, also write the line `void bar();` in
-`class Foo { ... }`. Either add the line to the class in the project, or
-write the whole class again in a patch file. See [Classes](#classes).
-
-### Overloads, properties, and events
-
-In AIN version 11 and later, a function name on the command line selects all
-overloads of the function. For example, `Counter::add` selects both
-`void Counter::add(int n)` and `void Counter::add(string s)`. To patch only one
-overload, write it in a [patch file](#use-a-patch-file).
-
-The name of a property or event selects all its accessors. For example,
-`Counter::Count` selects the `get` and `set` accessors of the property
-`Count`. To select one accessor, add its kind: `Counter::Count::get`.
-
-An auto-implemented property or an event without accessors has a hidden
-member. When you add such a property or event to an existing class, it is a
-new member, and the rules in [Classes](#classes) apply.
-
-### Templates
-
-A compiled AIN does not contain the templates themselves. It contains one
-instance of a template for each list of type arguments that the code uses,
-such as `Box<int>` and `Box<string>`. A patch replaces all instances of a
-template in the base AIN:
-
-| Target | What it selects |
-| --- | --- |
-| `Box` | All instances of the class template `Box` |
-| `Box::Set` | The method `Set` of all instances of `Box` |
-| `Identity` | All instances of the function template `Identity` |
-
-A template in a patch file replaces the template of the same name in the
-project, and selects all its instances.
-
-A patch cannot replace one instance. To change the behavior for one list of type
-arguments, add a function that is not a template, and call it from the code
-that needs it.
-
-When the selected code uses an instance that is not in the base AIN, the patch
-adds the instance and all its methods.
-
-### Types
-
-New types of any kind can be added. Existing interfaces, function types, and
-delegate types cannot be changed. For changes to existing classes, see
-[Classes](#classes). For templates, see [Templates](#templates).
-
-For example, suppose you add these three types:
-
-```c
-class Item {
-    int value;
-};
-
-functype int Callback();
-delegate void EventHandler();
-```
-
-If you add them to a JAF file in the project, write all three names on the
-command line:
-
-```sh
-sys4c patch src/game.pje Item Callback EventHandler -o game-patched.ain
-```
-
-If you write them in a patch file, pass that file with `--source`. This
-selects all the types in the file.
-
-When you add values to an existing enum, select the enum. This replaces its
-generated functions, such as `String` and `Parse`, so that they know the new
-values. Add new values at the end: code in the base AIN keeps the old number of
-each value.
-
-Selecting a class does not select its methods. If a new class has methods,
-also select them by name or with `--source`. For example:
-
-```sh
-sys4c patch src/game.pje NewClass 'NewClass::method' -o game-patched.ain
-```
+To replace an existing method, you only need its definition (for example,
+`int Foo::baz(int n) { ... }`); the class definition does not need to be in
+the patch file. When adding a new method, it must be declared in its class
+(see [Classes](#classes)).
 
 ### Classes
 
-Selecting an existing class appends its new members and applies the array
-sizes of its members.
+Including a class definition in a patch file appends its new members and new
+interfaces, and applies the array sizes of its members.
 
-New member variables must come after every existing member in their class.
-Existing members must keep their name, type, and order.
+Existing members must keep their name, type, and order; new members must come
+after them. Existing interfaces must keep their order; new interfaces must come
+after them. Do not remove an existing constructor (to make it do nothing,
+replace it with one that has an empty body).
 
-For example, suppose that the project contains this class:
+An auto-implemented property or an event without accessors has a hidden backing
+member. Adding such a property or event to an existing class adds a member, so
+the same rules apply.
+
+For example, suppose the project contains:
 
 ```c
 class Foo {
 public:
     int x;
     array@int arr[16];
+
     int baz(int n);
 };
 ```
 
-This change adds the member `y` and the method `bar`, and changes the
-size of `arr`:
+To add a member `y`, add a method `bar`, and resize `arr`:
 
 ```c
 class Foo {
@@ -249,6 +170,7 @@ public:
     int x;
     array@int arr[32];
     int y;
+
     int baz(int n);
     void bar();
 };
@@ -259,45 +181,63 @@ void Foo::bar()
 }
 ```
 
-To make the change in the project, edit the class there, and select the class
-and the new method by name:
+How to apply this depends on your workflow:
 
-```sh
-sys4c patch src/game.pje Foo 'Foo::bar' -o game-patched.ain
-```
+- **When editing the decompiled project**: `sys4dc` puts all class definitions
+  in `classes.jaf`. Do not pass `classes.jaf` as a patch file, as that applies
+  every class in the project. Instead, move `class Foo { ... };` from
+  `classes.jaf` into the implementation file where its methods are defined
+  (above its method definitions), edit it there, and patch that file.
+  If a class's methods are split across multiple files, move the class to the
+  first file that defines one of its methods (or earlier in the PJE).
+- **When using a separate patch file**: copy the whole `class Foo { ... };`
+  declaration from `classes.jaf` into your patch file and edit it there. The
+  class in the patch file replaces the class in the project as a whole.
 
-To make the change in a patch file, copy the whole class from the project into
-the patch file, change the copy there, and pass the file with `--source`. The
-class in the patch file replaces the class in the project as a whole, including
-its list of members and methods. Do not remove or reorder the existing members,
-and do not remove the constructor. To make a constructor do nothing, replace it
-with one that has an empty body.
+When adding a constructor to a class, include both the class definition and the
+constructor definition in the patch.
 
-Existing interfaces of a class must keep their order. New interfaces come after
-them, and need the class to be selected.
+### Templates
+
+A class template, method template, or function template in a patch file
+replaces that template and recompiles all of its existing instantiations in the
+base AIN. If patched code uses a new set of type arguments, the patch adds it
+automatically.
+
+### Types
+
+New classes, structs, interfaces, enums, function types, and delegate types can
+be added in a patch file. Existing interfaces, function types, and delegate
+types cannot be changed.
+
+When you add values to an existing enum, put the updated enum in a patch file
+so its generated functions (such as `String` and `Parse`) are recompiled with
+the new values. Add new values at the end: existing code in the base AIN keeps
+the old number of each value.
 
 ### Globals
 
-`--globals` adds new global groups, appends new globals, and sets the initial
-values and array sizes of all globals from the project.
+If any patch file declares global variables or global groups, `sys4c patch`
+adds new global groups, appends new globals, and updates the initial values and
+array sizes of all globals.
 
-New globals must come after every existing global in the project. Existing
-globals must keep their name, type, order, and group.
+Existing globals must keep their name, type, order, and group. New globals must
+come after every existing global.
 
-To change globals in the project, edit them and pass `--globals`:
+- **When editing the decompiled project**: edit `globals.jaf` directly and pass
+  `globals.jaf` to `sys4c patch`. Do not move existing globals out of
+  `globals.jaf`, because global variables are matched by declaration order. New
+  globals can be appended to `globals.jaf` or declared in another patch file.
+- **When using a separate patch file**: a global with the same name as one in
+  the project replaces it (and must be in the same global group); new globals
+  are appended after the project globals. For example, if the project contains
+  `int score = 0;`, a patch file containing:
 
-```sh
-sys4c patch src/game.pje --globals -o game-patched.ain
-```
+  ```c
+  int score = 10;
+  ```
 
-In a patch file, new globals are added after the project globals. A global that
-is also in the project replaces the one in the project. It must be in the same
-global group as in the project. For example, if the project contains
-`int score = 0;`, this patch file changes the initial value of `score`:
-
-```c
-int score = 10;
-```
+  changes the initial value of `score`.
 
 ## Saved games and when changes take effect
 
@@ -329,7 +269,7 @@ To make changes on top of an AIN that is already patched, decompile it with
 
 ```sh
 sys4dc -o src2 game-patched.ain
-sys4c patch src2/game-patched.pje --source more-fixes.jaf -o game-patched-2.ain
+sys4c patch src2/game-patched.pje more-fixes.jaf -o game-patched-2.ain
 ```
 
 ### Debug information
@@ -347,39 +287,23 @@ again, it stops with an error.
 ### Command line
 
 ```sh
-sys4c patch PROJECT [TARGET...] [OPTION...]
+sys4c patch PROJECT FILE... [OPTION...]
 ```
 
 | Argument or option | Description |
 | --- | --- |
 | `PROJECT` | The PJE file |
-| `TARGET` | Name of a function, method, or type to apply |
-| `--source FILE` | A patch file to apply; can be repeated |
-| `--globals` | Add new globals and global groups, and set the initial values of all globals from the project |
-| `--keep-crc` | Keep the CRC values of the replaced functions |
+| `FILE` | A JAF file to apply (in the project or standalone); one or more required |
 | `--base-ain FILE` | The AIN to patch |
 | `-o FILE`, `--output FILE` | The output AIN |
+| `--keep-crc` | Keep the CRC values of the replaced functions |
 | `--debug-info` | Read and update `debug_info.json` |
 
 `--base-ain` and `-o` default to the AIN specified by the PJE's `OutputDir` and
 `CodeName`.
 
-Paths passed with `--source` are relative to the current directory. All JAF files
-use the encoding specified by the PJE.
-
-### Selection
-
-| Selection | What it applies |
-| --- | --- |
-| Function or method name | Adds or replaces that function, and all its overloads |
-| Property or event name | Adds or replaces its accessors |
-| Class name | Adds the class if new, or appends its new members if existing; applies the array sizes of its members |
-| Template name | Replaces all instances. See [Templates](#templates) |
-| Interface name | Adds the interface if new |
-| Enum name | Adds the enum if new, or generates its functions again if existing |
-| Function type or delegate type name | Adds the type if new |
-| `--globals` | Adds new global groups, appends new globals, and sets the initial values and array sizes of all globals from the project |
-| `--source FILE` | Selects all functions and types in a JAF file; acts as `--globals` if the file contains globals; replaces the items with the same names in the project |
+`FILE` paths are relative to the current directory. All JAF files use the
+encoding specified by the PJE.
 
 ### Limits
 
