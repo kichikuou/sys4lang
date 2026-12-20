@@ -205,8 +205,8 @@ class const_eval_visitor ctx =
       | This -> ()
       | Null -> ()
       | Lambda _ -> ()
-      | NullCond _ | ChainRoot | NullCoalesce _ | ArrayLiteral _ | Generic _
-      | CondDecl _ | ToInterface _ ->
+      | AsCast _ | NullCond _ | ChainRoot | NullCoalesce _ | ArrayLiteral _
+      | Generic _ | CondDecl _ | ToInterface _ ->
           ()
 
     method! visit_toplevel decls =

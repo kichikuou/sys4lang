@@ -150,37 +150,32 @@ let null_cond loc root f =
   make_expr ~loc
     (NullCond (root, make_expr ~loc (f (make_expr ~loc:root.loc ChainRoot))))
 
-(* A variable that holds the cast T(e) of an interface reference: the
-   variable of "var name = T(e)" or of "e is T name". Its type specifier is T,
-   at [type_loc]. *)
-let cast_var type_loc t name loc (init : expression) =
+(* A variable that holds the cast "e as T" of an interface reference: the
+   variable of "var name = e as T" or of "e is T name". *)
+let cast_var type_spec name loc (init : expression) =
   let v =
-    vardecl LocalVar false
-      { ty = Unresolved t; location = type_loc }
+    vardecl LocalVar false type_spec
       { name; loc; dims = []; initval = Some init }
   in
   { v with is_cast_var = true }
 
-(* The variable of "var name = T(e)". *)
+(* The variable of "var name = e as T". *)
 let var_decl keyword_loc name loc (init : expression) =
   match init.node with
-  | Call ({ node = Ident (t, _); _ }, [ Some _ ], _) ->
-      cast_var keyword_loc t name loc init
+  | AsCast (_, ts) ->
+      cast_var { ty = ts.ty; location = keyword_loc } name loc init
   | _ ->
       CompileError.raise
-        (Printf.sprintf "The initializer of var %s must be a cast T(e)." name)
+        (Printf.sprintf "The initializer of var %s must be an 'as' cast." name)
         init.loc
 
-(* The condition "e is T name". Its variable holds the cast T(e). *)
-let is_pattern loc (e : expression) t t_loc name name_loc =
+(* The condition "e is T name". Its variable holds the cast "e as T". *)
+let is_pattern loc (e : expression) (ts : type_specifier) name name_loc =
   let cast =
-    make_expr ~loc:(fst e.loc, snd t_loc)
-      (Call
-         ( make_expr ~loc:t_loc (Ident (t, UnresolvedIdent)),
-           [ Some e ],
-           UnresolvedCall ))
+    make_expr ~loc:(fst e.loc, snd ts.location)
+      (AsCast (e, { ts with ty = ts.ty }))
   in
-  make_expr ~loc (CondDecl (cast_var t_loc t name name_loc cast))
+  make_expr ~loc (CondDecl (cast_var ts name name_loc cast))
 
 let foreach_var loc name =
   vardecl LocalVar false
@@ -307,7 +302,7 @@ let interface_property loc ~is_event type_spec name accessors =
 %token CONST REF ARRAY FUNCTYPE DELEGATE STRUCT CLASS PRIVATE PUBLIC ENUM
 %token FILE_MACRO LINE_MACRO DATE_MACRO TIME_MACRO GLOBALGROUP UNKNOWN_FUNCTYPE
 %token UNKNOWN_DELEGATE
-%token FOREACH FOREACH_R EVENT STATIC INTERFACE IMPLEMENTS IS VAR
+%token FOREACH FOREACH_R EVENT STATIC INTERFACE IMPLEMENTS IS AS VAR
 /* an identifier and the '<' that immediately follows it */
 %token <string> GENERIC_IDENTIFIER
 
@@ -477,12 +472,18 @@ shift_expression
   | shift_expression RSHIFT add_expression { make_expr ~loc:$sloc (Binary (RShift, $1, $3)) }
   ;
 
+cast_type
+  : qualified_name { { ty = Unresolved $1; location = $sloc } }
+  | generic_name { { ty = generic_type $1; location = $sloc } }
+  ;
+
 rel_expression
   : shift_expression { $1 }
   | rel_expression LT shift_expression { make_expr ~loc:$sloc (Binary (LT, $1, $3)) }
   | rel_expression GT shift_expression { make_expr ~loc:$sloc (Binary (GT, $1, $3)) }
   | rel_expression LTE shift_expression { make_expr ~loc:$sloc (Binary (LTE, $1, $3)) }
   | rel_expression GTE shift_expression { make_expr ~loc:$sloc (Binary (GTE, $1, $3)) }
+  | rel_expression AS cast_type { make_expr ~loc:$sloc (AsCast ($1, $3)) }
   ;
 
 eql_expression
@@ -640,8 +641,8 @@ selection_statement
   ;
 
 is_pattern
-  : shift_expression IS qualified_name IDENTIFIER
-    { is_pattern $sloc $1 $3 $loc($3) $4 $loc($4) }
+  : shift_expression IS cast_type IDENTIFIER
+    { is_pattern $sloc $1 $3 $4 $loc($4) }
   ;
 
 negated_is_pattern

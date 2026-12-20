@@ -262,8 +262,9 @@ let%expect_test "hover and definition of AIN v12 syntax" =
     54:13: class Rect / line 3
     54:18: (no hover) / (no definition)
     54:23: ref Rect / line 54
-    58:12: ref Rect / line 56
-    58:18: ref Rect / line 57
+    57:17: class Rect / line 3
+    59:12: ref Rect / line 56
+    59:18: ref Rect / line 57
     |}]
 
 let%expect_test "references of AIN v12 symbols" =

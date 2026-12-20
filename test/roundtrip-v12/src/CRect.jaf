@@ -15,7 +15,7 @@ string CRect::Label()
 
 ref IShape CRect::Self()
 {
-	return IShape(this);
+	return this as IShape;
 }
 
 int CRect::Twice(int n)
@@ -50,12 +50,12 @@ int Shapes(ref CRect r, ref IShape s)
 	if (s === t) {
 		total += 1;
 	}
-	var c = CCircle(s);
+	var c = s as CCircle;
 	if (c !== NULL) {
 		total += c.R;
 	}
 	c <- NULL;
-	ref INamed n = INamed(s);
+	ref INamed n = s as INamed;
 	string label = n?.Label() ?? "";
 	if (s is CRect q) {
 		total += q.W;

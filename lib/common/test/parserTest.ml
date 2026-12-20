@@ -67,3 +67,20 @@ let%expect_test "'<' after an identifier before AIN v12" =
   [%expect {| array@int array@int a |}];
   parse ~version:1100 "Pair<int, int> p;";
   [%expect {| Syntax error |}]
+
+let%expect_test "'as' cast and 'is' pattern in AIN v12" =
+  parse ~version:1200 "x = s as C === NULL;";
+  [%expect {| x = s as Unresolved<C> === NULL; |}];
+  parse ~version:1200 "x = (s as C)?.m ?? 0;";
+  [%expect {| x = s as Unresolved<C>?.m ?? 0; |}];
+  parse ~version:1200 "x = s as Box<int>;";
+  [%expect {| x = s as Unresolved<Box<int>>; |}];
+  parse ~version:1200 "if (s is Box<int> b) {}";
+  [%expect {| if (s is Unresolved<Box<int>> b) ; else ; |}];
+  parse ~version:1200 "x = s as ref C;";
+  [%expect {| Syntax error |}];
+  parse ~version:1100 "int as = 1; x = as;";
+  [%expect {|
+    int int as = 1
+    x = as;
+    |}]

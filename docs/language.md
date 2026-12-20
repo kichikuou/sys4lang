@@ -39,7 +39,7 @@ For CLI usage and `.pje` project workflows, see [README.md](../README.md) and [d
 | v7 | Tsumamigui 3 | |
 | v8 | Heartful Maman | Lambdas (`this` access only), HLL-backed `Int`/`Float`/`String` methods, method/lambda callbacks for `Array.Sort`/`Array.Find` |
 | v11 | Beat Valkyrie Ixseal | `array<T>` (1D nestable, `array<ref T>`), array literals, `foreach`/`foreach_r`, properties, `event`, `?.`/`??`, function overloading, lambda variable capture, HLL-backed `Array` and `system`; `lint`, `string(x)`, `jump`/`jumps` removed |
-| v12 | Rance X | Templates, `interface`/`implements`, `is`, `var`, `enum`, `static` methods, member/property initializers, constructor arguments, property/event hooks, `[save_name]` attributes, `DG_Func`, HLL-backed `Delegate` |
+| v12 | Rance X | Templates, `interface`/`implements`, `is`, `as`, `var`, `enum`, `static` methods, member/property initializers, constructor arguments, property/event hooks, `[save_name]` attributes, `DG_Func`, HLL-backed `Delegate` |
 
 Throughout this manual, version tags mark features that do not apply to every AIN version:
 
@@ -65,7 +65,7 @@ Source files may be encoded in UTF-8 or Shift_JIS (configured in the `.pje` file
 
 * Comments follow C syntax (`//` and non-nesting `/* ... */`).
 * Identifiers may contain ASCII letters, digits, `_`, and non-ASCII (e.g., Japanese) characters, and cannot start with a digit.
-* Keywords added in later AIN versions remain ordinary identifiers in earlier versions (`foreach`, `foreach_r`, `event` were added in v11; `static`, `interface`, `implements`, `is`, `var` in v12).
+* Keywords added in later AIN versions remain ordinary identifiers in earlier versions (`foreach`, `foreach_r`, `event` were added in v11; `static`, `interface`, `implements`, `is`, `as`, `var` in v12).
 * `true` and `false` are **not** keywords; projects typically define them as constants (e.g., `const bool true = 1; const bool false = 0;`).
 
 ### Type Argument Delimiters `(v12+)`
@@ -221,7 +221,7 @@ bool b = bool(i);           // 1 (0 if zero, 1 otherwise)
 
 * In **pre-v11**, `string(n)` and `string(x)` convert numbers to `string`.
 * In **v11+**, `string(x)` is a compile error; use `n.String()` or `x.String(decimals)` instead.
-* In **v12+**, `T(expr)` also casts [interfaces](#downcasting-and-var) and [enums](#10-enums-v12).
+* In **v12+**, `T(expr)` also casts [enums](#10-enums-v12). Interface and class casts use the [`as` operator](#downcasting-and-var).
 
 ---
 
@@ -238,7 +238,7 @@ Listed from highest to lowest precedence. Binary operands and call arguments eva
 | Multiplicative | `*`  `/`  `%` | Left |
 | Additive | `+`  `-` | Left |
 | Shift | `<<`  `>>` | Left |
-| Relational | `<`  `>`  `<=`  `>=` | Left |
+| Relational | `<`  `>`  `<=`  `>=`  `as` | Left |
 | Equality / Identity | `==`  `!=`  `===`  `!==` | Left |
 | Bitwise AND | `&` | Left |
 | Bitwise XOR | `^` | Left |
@@ -766,18 +766,18 @@ shapes.PushBack(r);
 
 ### Downcasting and `var`
 
-Cast an interface reference to a class `C` or another interface `J` using `C(e)` or `J(e)`. If the runtime type matches, it returns a `ref C` (or `ref J`) pointing to the same object; otherwise it returns `NULL`.
+Cast an interface reference to a class `C` or another interface `J` using `e as C` or `e as J` (and upcast an implementing class `c` to an interface `I` with `c as I`). If the runtime type matches, it returns a `ref C` (or `ref J`) pointing to the same object; otherwise it returns `NULL`.
 
-`var` declares a local reference variable initialized from an interface cast (and **only** from an interface cast):
+`var` declares a local reference variable initialized from an `as` cast of an interface reference (and **only** from such a cast):
 
 ```c
 void Process(ref IShape s)
 {
-    var r = Rect(s);            // points to s's object if Rect, else NULL
+    var r = s as Rect;          // points to s's object if Rect, else NULL
     if (r !== NULL) {
         r.w = 10;
     }
-    var named = INamed(s);      // equivalent to: ref INamed named = INamed(s);
+    var named = s as INamed;    // equivalent to: ref INamed named = s as INamed;
 }
 ```
 

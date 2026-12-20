@@ -38,7 +38,9 @@ let holds_object = function Ref t -> is_object_type t | t -> is_object_type t
 (* A cast of an interface value to a class gives the object of the interface
    value, which the interface value keeps. *)
 let is_class_cast_of_interface (e : expression) =
-  match e.node with Cast (Struct _, { ty = IFace _; _ }) -> true | _ -> false
+  match e.node with
+  | AsCast ({ ty = IFace _; _ }, { ty = Struct _; _ }) -> true
+  | _ -> false
 
 (* True if the value of [e] is borrowed. The values of variables, members,
    elements, this, and temporary variables are borrowed. A "?." chain is NULL

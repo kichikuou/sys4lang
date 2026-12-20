@@ -109,6 +109,10 @@ let parse_instance_name name =
 
 let copy_type_spec s (ts : type_specifier) = { ts with ty = subst_type s ts.ty }
 
+let copy_cast_type_spec s (ts : type_specifier) =
+  let ts = copy_type_spec s ts in
+  match ts.ty with Ref t -> { ts with ty = t } | _ -> ts
+
 let rec copy_expr s (e : expression) : expression =
   let expr = copy_expr s in
   let node =
@@ -128,6 +132,7 @@ let rec copy_expr s (e : expression) : expression =
     | Seq (a, b) -> Seq (expr a, expr b)
     | Ternary (a, b, c) -> Ternary (expr a, expr b, expr c)
     | Cast (t, a) -> Cast (subst_type s t, expr a)
+    | AsCast (a, ts) -> AsCast (expr a, copy_cast_type_spec s ts)
     | ToInterface a -> ToInterface (expr a)
     | Subscript (a, b) -> Subscript (expr a, expr b)
     | Member (a, name, k) -> Member (expr a, name, k)
@@ -146,20 +151,25 @@ let rec copy_expr s (e : expression) : expression =
   { e with node }
 
 and copy_variable s (v : variable) =
+  let type_spec =
+    if v.is_cast_var then copy_cast_type_spec s v.type_spec
+    else copy_type_spec s v.type_spec
+  in
   {
     v with
-    type_spec = copy_type_spec s v.type_spec;
+    type_spec;
     array_dim = List.map v.array_dim ~f:(copy_expr s);
     initval = Option.map v.initval ~f:(copy_expr s);
     index = None;
   }
 
 and copy_vardecls s (ds : vardecls) =
-  {
-    ds with
-    typespec = copy_type_spec s ds.typespec;
-    vars = List.map ds.vars ~f:(copy_variable s);
-  }
+  let typespec =
+    if List.exists ds.vars ~f:(fun v -> v.is_cast_var) then
+      copy_cast_type_spec s ds.typespec
+    else copy_type_spec s ds.typespec
+  in
+  { ds with typespec; vars = List.map ds.vars ~f:(copy_variable s) }
 
 and copy_stmt s (st : statement) : statement =
   let expr = copy_expr s in

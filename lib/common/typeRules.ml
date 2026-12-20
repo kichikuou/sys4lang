@@ -40,7 +40,9 @@ let rec is_lvalue ctx = function
 (* True if [e] casts an interface value to a class. The value is the object,
    or NULL. *)
 let is_class_cast (e : expression) =
-  match e.node with Cast (Struct _, { ty = IFace _; _ }) -> true | _ -> false
+  match e.node with
+  | AsCast ({ ty = IFace _; _ }, { ty = Struct _; _ }) -> true
+  | _ -> false
 
 let is_object_type = function
   | String | Struct _ | Array _ | Delegate _ -> true
@@ -79,7 +81,11 @@ let chain_type = function
    The value of a comma expression follows its right operand. *)
 let rec maybe_deref ctx (e : expression) =
   match e with
-  | { ty = Ref t; node = Ident _ | Member _ | ChainRoot | This | Cast _; _ } ->
+  | {
+   ty = Ref t;
+   node = Ident _ | Member _ | ChainRoot | This | Cast _ | AsCast _;
+   _;
+  } ->
       e.ty <- t
   | { ty = Ref t; node = Call _ | New _; _ } when ctx.version >= 1100 ->
       e.ty <- t

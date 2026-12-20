@@ -566,7 +566,12 @@ class code_printer ?(print_addr = false) ?(dbginfo = create_debug_info ())
             (BoundMethod (obj, func))
             rhs
       | InterfaceCast (sno, expr) ->
-          bprintf out "%a(%a)" self#pr_type (Struct sno) (self#pr_expr 0) expr
+          let op = make_op "as" PREC_ORDER Left in
+          open_paren prec op.prec out;
+          bprintf out "%a as %a"
+            (self#pr_expr ~parent_op:op op.lprec)
+            expr self#pr_type (Struct sno);
+          close_paren prec op.prec out
       | EnumCast (enum, expr) ->
           bprintf out "%a(%a)" self#pr_type (Enum enum) (self#pr_expr 0) expr
       | CondDecl (v, InterfaceCast (sno, expr)) ->

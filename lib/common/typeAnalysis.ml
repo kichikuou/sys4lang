@@ -104,21 +104,17 @@ class type_analyze_visitor ctx =
       | _ -> super#visit_expression expr);
       self#type_expression expr
 
-    (* The type that the name [name] means in a cast "T(e)": a class, an
-       interface, an enum, or a numeric type. *)
+    (* The type that the name [name] means in a cast "T(e)": an enum, or a
+       numeric type (from a template parameter). *)
     method private cast_target name =
       match name with
       | "int" -> Some Int
       | "float" -> Some Float
       | "bool" -> Some Bool
       | _ -> (
-          match
-            (Hashtbl.find ctx.structs name, Hashtbl.find ctx.enums name)
-          with
-          | Some s, _ when s.is_interface -> Some (IFace (name, s.index))
-          | Some s, _ -> Some (Struct (name, s.index))
-          | None, Some e -> Some (EnumType (e.name, e.index))
-          | None, None -> None)
+          match Hashtbl.find ctx.enums name with
+          | Some e -> Some (EnumType (e.name, e.index))
+          | None -> None)
 
     (* In AIN v12, "T(e)" is a cast if T is the name of a type and not the
        name of a value. *)
@@ -990,19 +986,24 @@ class type_analyze_visitor ctx =
           check_not_option e2;
           expr.ty <- e2.ty
       | Ternary (test, con, alt) -> self#type_ternary expr test con alt
-      | Cast (t, e) -> (
+      | Cast (t, e) ->
           maybe_deref ctx e;
           expr.ty <- t;
-          match (t, e.ty) with
+          if not (type_castable t e.ty) then type_error t (Some e) node
+      | AsCast (e, ts) -> (
+          maybe_deref ctx e;
+          match (ts.ty, e.ty) with
           | Struct _, IFace _ ->
               (* The value is the object, or NULL if the object is not of the
                  class. *)
-              expr.ty <- Ref t
+              expr.ty <- Ref ts.ty
           | IFace _, IFace _ ->
               (* The value is NULL if the object is not of the type. *)
-              ()
-          | IFace (_, i), Struct (name, _) when implements ctx name i -> ()
-          | _ -> if not (type_castable t e.ty) then type_error t (Some e) node)
+              expr.ty <- ts.ty
+          | IFace (_, i), Struct (name, _) when implements ctx name i ->
+              expr.ty <- ts.ty
+          | (Struct _ | IFace _), _ -> type_error ts.ty (Some e) node
+          | _ -> compile_error "not a class or an interface" (ASTType ts))
       | Subscript (obj, i) -> (
           maybe_deref ctx obj;
           type_check ctx node Int i;
@@ -1171,7 +1172,7 @@ class type_analyze_visitor ctx =
           | LocalVar -> Declarations.check_default_constructor ctx var
           | Parameter | GlobalVar | ClassVar -> ())
 
-    (* The variable of "var x = T(e)" or "e is T x" has the type T, which is
+    (* The variable of "var x = e as T" or "e is T x" has the type T, which is
        a class or an interface. Its initializer casts an interface reference
        to T. *)
     method private check_cast_var (var : variable) =
@@ -1183,19 +1184,16 @@ class type_analyze_visitor ctx =
         | _ -> compile_error "not a class or an interface" node
       in
       match var.initval with
-      | Some { node = Cast (t', { ty = IFace _; _ }); _ }
+      | Some { node = AsCast ({ ty = IFace _; _ }, { ty = t'; _ }); _ }
         when jaf_type_equal t' t ->
           ()
-      | Some { node = Cast (t', e); _ } when jaf_type_equal t' t ->
+      | Some { node = AsCast (e, { ty = t'; _ }); _ } when jaf_type_equal t' t
+        ->
           compile_error
             (Printf.sprintf
                "The value cast to %s must be an interface reference." name)
             (ASTExpression e)
-      | _ ->
-          compile_error
-            (Printf.sprintf "%s is the name of a value, not a type to cast to."
-               name)
-            node
+      | _ -> compiler_bug "invalid initializer of a cast variable" (Some node)
 
     (* The initializer of a member variable in its declaration is checked in
        the environment of a method of the class. *)

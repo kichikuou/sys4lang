@@ -199,6 +199,9 @@ and ast_expression =
   | Seq of expression * expression
   | Ternary of expression * expression * expression
   | Cast of jaf_type * expression
+  (* "e as T": casts an interface reference or class to a class or interface
+     via X_ICAST. *)
+  | AsCast of expression * type_specifier
   (* The implicit conversion of an object of a class to an interface that
      the class implements. The type of the expression is the interface. *)
   | ToInterface of expression
@@ -222,7 +225,7 @@ and ast_expression =
   (* A name or a member access with type arguments. *)
   | Generic of expression * type_specifier list
   (* The condition "e is T x" of an if statement. The initializer of the
-     variable x is the cast T(e). *)
+     variable x is the cast e as T. *)
   | CondDecl of variable
 
 and statement = {
@@ -720,6 +723,9 @@ class ivisitor =
           self#visit_expression b;
           self#visit_expression c
       | Cast (_, obj) | ToInterface obj -> self#visit_expression obj
+      | AsCast (obj, ts) ->
+          self#visit_expression obj;
+          self#visit_type_specifier ts
       | Subscript (arr, i) ->
           self#visit_expression arr;
           self#visit_expression i
@@ -999,6 +1005,8 @@ let rec expr_to_string (e : expression) =
       sprintf "%s ? %s : %s" (expr_to_string a) (expr_to_string b)
         (expr_to_string c)
   | Cast (t, e) -> sprintf "(%s)%s" (jaf_type_to_string t) (expr_to_string e)
+  | AsCast (e, ts) ->
+      sprintf "%s as %s" (expr_to_string e) (jaf_type_to_string ts.ty)
   | ToInterface e -> expr_to_string e
   | Subscript (e, i) -> sprintf "%s[%s]" (expr_to_string e) (expr_to_string i)
   | Member (e, s, _) -> sprintf "%s.%s" (expr_to_string e) s
@@ -1022,7 +1030,7 @@ let rec expr_to_string (e : expression) =
            (List.map args ~f:(fun t -> jaf_type_to_string t.ty)))
   | CondDecl v -> (
       match v.initval with
-      | Some { node = Call (_, [ Some e ], _) | Cast (_, e); _ } ->
+      | Some { node = AsCast (e, _); _ } ->
           sprintf "%s is %s %s" (expr_to_string e)
             (jaf_type_to_string v.type_spec.ty)
             v.name

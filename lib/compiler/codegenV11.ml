@@ -410,10 +410,10 @@ class jaf_compiler ctx debug_info =
       self#write_instruction1 X_ICAST s
 
     (* The interface value of [rhs] for a variable of an interface type, or
-       of "var x = C(e)". An object of the class C has the offset 0. *)
+       of "var x = e as C". An object of the class C has the offset 0. *)
     method private compile_interface_value (rhs : expression) =
       match (rhs.node, rhs.ty) with
-      | Cast (Struct (_, s), ({ ty = IFace _; _ } as a)), _ ->
+      | AsCast (({ ty = IFace _; _ } as a), { ty = Struct (_, s); _ }), _ ->
           self#compile_interface_cast s a;
           self#write_instruction0 POP
       | Null, _ ->
@@ -521,6 +521,7 @@ class jaf_compiler ctx debug_info =
           in
           self#compile_branches c a b ~f
       | Cast (t, a) -> self#compile_cast e t a
+      | AsCast (a, ts) -> self#compile_as_cast e ts.ty a
       | ToInterface a -> (
           (* The object and the offset of the methods of the interface *)
           match (a.ty, e.ty) with
@@ -785,7 +786,7 @@ class jaf_compiler ctx debug_info =
       let check_root (r : expression) =
         match (r.node, r.ty) with
         | _ when is_variable r -> check_variable r
-        | Cast (t, ({ ty = IFace _; _ } as a)), _ ->
+        | AsCast (({ ty = IFace _; _ } as a), { ty = t; _ }), _ ->
             (* The flag of X_ICAST tells whether the cast succeeds. *)
             let s =
               match t with
@@ -1383,6 +1384,11 @@ class jaf_compiler ctx debug_info =
           self#compile_value a;
           self#write_instruction1 PUSH (-1);
           self#write_instruction0 SWAP
+      | _ -> compiler_bug "invalid cast" (Some (ASTExpression e))
+
+    method private compile_as_cast (e : expression) (dst : jaf_type)
+        (a : expression) =
+      match (a.ty, dst) with
       | IFace _, IFace (_, j) ->
           self#compile_interface_cast j a;
           self#write_instruction0 POP
@@ -1395,7 +1401,7 @@ class jaf_compiler ctx debug_info =
           self#compile_lvalue a;
           self#write_instruction1 X_ICAST i;
           self#write_instruction0 POP
-      | _ -> compiler_bug "invalid cast" (Some (ASTExpression e))
+      | _ -> compiler_bug "invalid as cast" (Some (ASTExpression e))
 
     (* --- assignments --- *)
 
@@ -2004,11 +2010,11 @@ class jaf_compiler ctx debug_info =
       self#end_scope ()
 
     (* The variable of the condition "e is T x" takes the result of the cast
-       T(e). The value is true if the cast succeeds. *)
+       "e as T". The value is true if the cast succeeds. *)
     method private compile_condition_declaration (v : variable) =
       match (v.type_spec.ty, v.initval) with
       | ( (Struct (_, s) | IFace (_, s)),
-          Some { node = Cast (_, ({ ty = IFace _; _ } as e)); _ } ) ->
+          Some { node = AsCast (({ ty = IFace _; _ } as e), _); _ } ) ->
           self#compile_interface_cast s e;
           self#write_instruction0 POP;
           self#write_instruction0 PUSHLOCALPAGE;

@@ -3847,11 +3847,11 @@ let%expect_test "interface conversions and casts" =
     };
     void F(ref C c, ref I i) {
       ref J j = c;
-      j <- J(c);
-      j <- J(i);
-      var d = C(i);
+      j <- c as J;
+      j <- i as J;
+      var d = i as C;
       d.M();
-      ref C e = C(i);
+      ref C e = i as C;
       i.M();
       j.P += 2;
     }
@@ -4023,7 +4023,7 @@ let%expect_test "?. chains of interfaces" =
     void F(ref C c, ref I i) {
       i?.M();
       c.items[0]?.M();
-      C(i)?.M();
+      (i as C)?.M();
       c.Self()?.M();
       bool b = c?.Item === NULL;
     }

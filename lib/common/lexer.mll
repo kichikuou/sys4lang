@@ -111,6 +111,7 @@ let () =
               "interface",    INTERFACE;
               "implements",   IMPLEMENTS;
               "is",           IS;
+              "as",           AS;
               "var",          VAR;
             ]
 

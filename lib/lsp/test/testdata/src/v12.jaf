@@ -55,7 +55,8 @@ void test3(ref IShape s) {
     if (s is Rect q) { q.w = 1; }
     /*  ^v   ^v   ^v   ^v */
     if (!(s is Rect t)) return;
-    var u = Rect(s);
+    var u = s as Rect;
+    /*           ^v */
     int n = t.w + u.w;
     /*      ^v    ^v */
 }

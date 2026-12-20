@@ -813,6 +813,9 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
     method! visit_expression e =
       match e.node with
       | Generic (e, _) -> self#visit_expression e
+      | AsCast (e, ts) ->
+          self#visit_expression e;
+          self#resolve_type_specifier ~name_only:true ts
       | _ -> super#visit_expression e
 
     (* A lambda belongs to the class of the enclosing function. A lambda in
@@ -854,6 +857,9 @@ class type_resolve_visitor ctx ~(resolve : declaration list -> unit) =
    must be registered. *)
 let rec resolve ctx decls =
   (new type_resolve_visitor ctx ~resolve:(resolve ctx))#visit_toplevel decls
+
+let resolve_expression ctx expr =
+  (new type_resolve_visitor ctx ~resolve:(resolve ctx))#visit_expression expr
 
 (* Makes the instance of the class template or the delegate template [name]
    for the type arguments [args], as the source writes them, if it is not made

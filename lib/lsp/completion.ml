@@ -393,6 +393,7 @@ let type_analyze_receiver ctx (snapshot : scope_snapshot) text =
       List.iter snapshot.locals ~f:(fun v -> env#push_var v);
       let v = new scoped_type_analyzer ctx env in
       try
+        Declarations.resolve_expression ctx expr;
         v#visit_expression expr;
         Some expr
       with _ -> None)

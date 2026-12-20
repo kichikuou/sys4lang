@@ -17,12 +17,21 @@
 open Common
 open Compiler
 
-let type_test ?(ain_version = (4, 0)) input =
+let type_test ?(ain_version = (4, 0)) ?(hlls = []) input =
   let major, minor = ain_version in
   let ctx = Jaf.create_context (Ain.create major minor) in
   let debug_info = DebugInfo.create () in
+  let sources =
+    List.map (fun (name, _) -> Pje.Hll (name ^ ".hll", name)) hlls
+    @ [ Pje.Jaf "-" ]
+  in
+  let read_file file =
+    match List.assoc_opt (Filename.remove_extension file) hlls with
+    | Some hll -> hll
+    | None -> input
+  in
   try
-    Compile.compile ctx [ Pje.Jaf "-" ] debug_info (fun _ -> input);
+    Compile.compile ctx sources debug_info read_file;
     Stdio.print_endline "ok"
   with CompileError.Compile_error e ->
     CompileError.print_error e (fun _ -> Some input)
@@ -1115,7 +1124,7 @@ let%expect_test "invalid accessors" =
                                                       ^^^^^^
     |}]
 
-let v12_test input = type_test ~ain_version:(12, 0) input
+let v12_test ?hlls input = type_test ~ain_version:(12, 0) ?hlls input
 
 let%expect_test "class cast is a reference" =
   v12_test
@@ -1127,29 +1136,29 @@ let%expect_test "class cast is a reference" =
         void m(ref I s, ref C r, C a);
       };
       void C::m(ref I s, ref C r, C a) {
-        C(s) === NULL;     // ok
-        C(s) === r;        // ok
-        C(s) === a;        // ok
-        r === C(s);        // ok
-        C(s) === s;        // error: referenced type mismatch
-        a === C(s);        // error: lhs is not a reference
-        ref C q = C(s);    // ok
-        int n = C(s).Area();           // ok
-        n = C(s)?.Area() ?? 0;         // ok
-        C b = C(s);        // error: a class variable cannot hold the object
+        s as C === NULL;     // ok
+        s as C === r;        // ok
+        s as C === a;        // ok
+        r === s as C;        // ok
+        s as C === s;        // error: referenced type mismatch
+        a === s as C;        // error: lhs is not a reference
+        ref C q = s as C;    // ok
+        int n = (s as C).Area();           // ok
+        n = (s as C)?.Area() ?? 0;         // ok
+        C b = s as C;        // error: a class variable cannot hold the object
       }
     |};
   [%expect
     {|
-    -:13:18-19: Type error: expected ref C; got ref I
-       13 |         C(s) === s;        // error: referenced type mismatch
-                             ^
+    -:13:20-21: Type error: expected ref C; got ref I
+       13 |         s as C === s;        // error: referenced type mismatch
+                               ^
     -:14:9-10: Type error: expected ref C; got C
-       14 |         a === C(s);        // error: lhs is not a reference
+       14 |         a === s as C;        // error: lhs is not a reference
                     ^
-    -:18:11-19: A class variable cannot hold an interface reference.
-       18 |         C b = C(s);        // error: a class variable cannot hold the object
-                      ^^^^^^^^
+    -:18:11-21: A class variable cannot hold an interface reference.
+       18 |         C b = s as C;        // error: a class variable cannot hold the object
+                      ^^^^^^^^^^
     |}]
 
 let%expect_test "interface declarations" =
@@ -1928,23 +1937,23 @@ let%expect_test "interface values" =
       ref I e = d;
       a <- d;
       same = a == i;
-      C x = C(i);
-      ref C y = C(i);
-      ref J j = J(i);
-      ref I k = I(c);
-      D z = D(c);
-      var r = C(i);
+      C x = i as C;
+      ref C y = i as C;
+      ref J j = i as J;
+      ref I k = c as I;
+      D z = c as D;
+      var r = i as C;
       r.w = 1;
       r <- c;
       r = c;
-      var t = I(c);
-      var u = J(i);
+      var t = c as I;
+      var u = i as J;
       if (i is C v) { v.w = 2; }
       if (!(i is C p)) return;
       p.w = 4;
       if (c is I q) {}
-      if (C(i) !== NULL) {}
-      C(i)?.w = 3;
+      if (i as C !== NULL) {}
+      (i as C)?.w = 3;
     }
   |};
   [%expect
@@ -1970,18 +1979,18 @@ let%expect_test "interface values" =
     -:26:14-15: Type error: expected int; got ref I
        26 |       same = a == i;
                          ^
-    -:27:9-17: A class variable cannot hold an interface reference.
-       27 |       C x = C(i);
-                    ^^^^^^^^
-    -:31:15-16: Type error: expected D; got C
-       31 |       D z = D(c);
-                          ^
+    -:27:9-19: A class variable cannot hold an interface reference.
+       27 |       C x = i as C;
+                    ^^^^^^^^^^
+    -:31:13-14: Type error: expected D; got C
+       31 |       D z = c as D;
+                        ^
     -:35:7-12: Use <- to assign to an interface reference.
        35 |       r = c;
                   ^^^^^
-    -:36:17-18: The value cast to I must be an interface reference.
-       36 |       var t = I(c);
-                            ^
+    -:36:15-16: The value cast to I must be an interface reference.
+       36 |       var t = c as I;
+                          ^
     -:41:11-12: The value cast to I must be an interface reference.
        41 |       if (c is I q) {}
                       ^
@@ -2012,7 +2021,7 @@ let%expect_test "var declarations and is patterns" =
   |};
   [%expect
     {|
-    -:4:31-32: The initializer of var a must be a cast T(e).
+    -:4:31-32: The initializer of var a must be an 'as' cast.
         4 |     void f(ref C c) { var a = c; }
                                           ^
     |}];
@@ -2028,18 +2037,54 @@ let%expect_test "var declarations and is patterns" =
         4 |     void f(ref I i) { if (!(i is C c)) return; else {} }
                                                            ^^^^
     |}];
-  v12_test
+  let array_hll =
+    [
+      ( "Array",
+        "void Alloc(ref array<hll_param> self, int n1, int n2, int n3, int n4);"
+      );
+    ]
+  in
+  v12_test ~hlls:array_hll
     {|
     interface I { int Area(); };
     class C implements I { public: int Area() { return 1; } };
     delegate ref C Maker(ref I i);
-    void f(ref I i, Maker C) { if (i is C c) {} }
+    void f(ref I i, Maker C) {
+      var a = i as C;
+      if (i is C c) {}
+    }
+  |};
+  [%expect {| ok |}];
+  v12_test ~hlls:array_hll
+    {|
+    interface I { int Area(); };
+    class Box<T> implements I { public: T v; int Area() { return 1; } };
+    void g<T>(ref I i) {
+      var a = i as T;
+      if (i is T b) {}
+    }
+    void f(ref I i) {
+      var a = i as Box<int>;
+      int n = (i as Box<int>)?.v ?? 0;
+      if (i is Box<int> b) { n = b.v; }
+      g<Box<int> >(i);
+      g<ref Box<int> >(i);
+    }
+  |};
+  [%expect {| ok |}];
+  v12_test
+    {|
+    enum Kind { A };
+    interface I { int Area(); };
+    void f(ref I i) {
+      var k = i as Kind;
+    }
   |};
   [%expect
     {|
-    -:5:43-44: C is the name of a value, not a type to cast to.
-        5 |     void f(ref I i, Maker C) { if (i is C c) {} }
-                                                      ^
+    -:5:20-24: not a class or an interface
+        5 |       var k = i as Kind;
+                               ^^^^
     |}]
 
 let%expect_test "interface types" =
@@ -2054,7 +2099,7 @@ let%expect_test "interface types" =
       Box<ref I> g_box2;
       ref array<ref I> F(ref array<ref I> a) { return a; }
       void f(ref I i) {
-        var j = J(i);
+        var j = i as J;
         if (i is J k) {}
         if (!(i is J m)) return;
         m.Size();

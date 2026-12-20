@@ -808,6 +808,7 @@ let%expect_test "get_completion of AIN v12 members" =
   in
   complete 31 "r";
   complete 31 "s";
+  complete 31 "(s as Rect)";
   complete 31 "c";
   let text =
     String.substr_replace_first source ~pattern:"    int m"
@@ -821,6 +822,10 @@ let%expect_test "get_completion of AIN v12 members" =
     Width [Other] int
     w [Field] int
     Area [Method] int Area();
+    Area [Method] int Area();
+    Rate [Other] float
+    Width [Other] int
+    w [Field] int
     String [Method] string String();
     Closed [Other] Done
     Put [Method]

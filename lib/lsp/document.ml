@@ -307,7 +307,7 @@ class ast_locator (doc : t) (pos : Lsp.Types.Position.t) =
             if contains_pos root.loc then self#visit_expression root
             else self#visit_expression body
         | CondDecl v ->
-            (* In "e is T x", the cast T(e) and the type T precede the
+            (* In "e is T x", the cast "e as T" and the type T precede the
                variable x. *)
             nodes <- ASTExpression expr :: nodes;
             Option.iter v.initval ~f:self#visit_expression;
