@@ -1,6 +1,6 @@
 # System 4 Language Manual
 
-This manual describes the System 4 programming language (JAF) as accepted by `sys4c` and produced by `sys4dc`. It is intended for developers reading, editing, and compiling decompiled System 4 projects supported by `sys4lang`.
+This manual describes the System 4 programming language (`.jaf`) as accepted by `sys4c` and produced by `sys4dc`.
 
 Because AliceSoft has only released an official SDK for AIN v4, the source syntax for language features introduced in AIN v5 and later is specific to `sys4lang` and does not necessarily match the original compiler's syntax.
 
@@ -31,7 +31,7 @@ For CLI usage and `.pje` project workflows, see [README.md](../README.md) and [d
 
 | AIN Version | Example Titles | Key Language Changes |
 | --- | --- | --- |
-| v0–v4 | Rance VI | Core language: `int`, `float`, `bool` (v4+), `string`, `array@T@N`, `struct`/`class`, `ref`, `functype`, scenario functions (`#Name`), `system.*` syscalls |
+| v0–v4 | Rance VI | Core language: `int`, `float`, `bool` (v4+), `string`, `array@T@N`, `struct`/`class`, `ref`, `functype`, scenario functions (`#Name`), `system.*` |
 | v5 | Sengoku Rance | `globalgroup`, `lint` |
 | v6 | Rance Quest | |
 | v6.10 | Pastel Chime 3 | `delegate` introduced |
@@ -52,7 +52,7 @@ Throughout this manual, version tags mark features that do not apply to every AI
 
 ### Files and Encoding
 
-A System 4 project consists of `.jaf` source files and `.hll` native library declaration files. There is no preprocessor and no `#include` directive: all `.jaf` files in a project share a single global namespace, and functions, globals, and types can be referenced across files regardless of declaration order.
+A System 4 project consists of `.jaf` source files and `.hll` native library declaration files. All `.jaf` files in a project share a single global namespace, and functions, globals, and types can be referenced across files regardless of declaration order.
 
 Two exceptions to order-independence apply:
 
@@ -142,8 +142,8 @@ Every variable without an initializer is automatically initialized to its type's
 | `array@T` / `array<T>` | Dynamically resizable array | Empty array |
 | `class` / `struct` | User-defined composite type | New instance |
 | `enum` `(v12+)` | Named integer enumeration | `0` |
-| `functype` `(pre-v6.20)` | Function pointer (accepts `NULL`) | `0` (`NULL`) |
-| `delegate` `(v6.10+)` | Multicast callback list (`NULL` represents empty) | Empty delegate |
+| `functype` `(pre-v6.20)` | Function pointer (accepts `NULL`) | `NULL` |
+| `delegate` `(v6.10+)` | Multicast callback list (`NULL` represents empty) | `NULL` |
 | `ref T` | Reference to a variable or instance of type `T` | `NULL` |
 | `ref I` `(v12+)` | Interface reference | `NULL` |
 | `void` | Function return type only | — |
@@ -181,7 +181,7 @@ Key rules:
 * When copying a struct with `=`, value members are deep-copied recursively, while `ref` members still point to the same target.
 * Writing `r = NULL` is a compile error because `=` copies a value. Always use `r <- NULL`.
 * For interface references (`ref I`), `=` is disallowed because interfaces have no value type; always use `<-`.
-* Dereferencing a `NULL` reference (reading a member, calling a method, or using it as a value) is undefined behavior at runtime.
+* Dereferencing a `NULL` reference (reading a member, calling a method, or using it as a value) halts execution with a runtime error.
 
 ### `ref T` Details
 
@@ -221,7 +221,7 @@ bool b = bool(i);           // 1 (0 if zero, 1 otherwise)
 
 * In **pre-v11**, `string(n)` and `string(x)` convert numbers to `string`.
 * In **v11+**, `string(x)` is a compile error; use `n.String()` or `x.String(decimals)` instead.
-* In **v12+**, `T(expr)` also casts [enums](#10-enums-v12). Interface and class casts use the [`as` operator](#downcasting-and-var).
+* In **v12+**, [enum](#10-enums-v12), interface, and class casts use the [`as` operator](#downcasting-and-var).
 
 ---
 
@@ -308,7 +308,6 @@ default:
 ```
 
 * **Scoping quirks:** Only `{ }` introduces a block scope. Variables declared in a `for (int i = 0; ...)` header or inside a `switch` body belong to the **enclosing** block and remain visible after the statement. Redeclaring a variable with the same name in the same block shadows the earlier declaration.
-* **Implicit return values:** Reaching the end of a non-`void` function without executing `return` returns the type's default value for numeric types (`0`), `string` (`""`), and references (`NULL`). Reaching the end of a function returning a class or array by value is undefined behavior.
 
 ### `foreach` and `foreach_r` `(v11+)`
 
@@ -378,7 +377,7 @@ System 4 has two array syntaxes:
 `sys4c` accepts both syntaxes in all AIN versions, though the underlying array representation changed in AIN v11:
 
 * In **pre-v11**, arrays are fixed-rank rectangular arrays (both `array@int@2` and `array<array<int> >` compile to a rank-2 rectangular array, allocated with `Alloc(rows, cols)` and queried with `Numof(dim)`). Arrays of references (`array<ref T>`) are not supported.
-* In **v11+**, every `array<T>` is a 1D array, so `array<array<T> >` is an array of arrays (rows can have different lengths). Arrays of references (`array<ref T>`, including `array<ref I>` for interfaces in v12+) are supported.
+* In **v11+**, every `array<T>` is a 1D array, so `array<array<T> >` is an array of arrays (rows can have different lengths). Arrays of references (`array<ref T>`) are supported.
 
 ### Declaring and Initializing Arrays
 
@@ -403,25 +402,9 @@ array<ref Node> nodes = [head, NULL];
 
 ### Indexing and Common Methods
 
-`a[i]` returns a reference to element `i` (lvalue). Out-of-bounds array indexing halts execution with a runtime error. For `array<ref T>`, use `a[i] <- target;` to rebind an element.
+`a[i]` returns a reference to element `i` (lvalue). Out-of-bounds array indexing halts execution with a runtime error.
 
-Common array methods (in pre-v11, these are VM built-ins; in v11+, they come from the project's `Array.hll` and available methods depend on that file):
-
-| Method | Description |
-| --- | --- |
-| `a.Alloc(n, ...)` | Resize array to `n` elements (multiple args for multidimensional arrays in pre-v11), resetting contents |
-| `a.Realloc(n)` | Resize 1D array to `n` elements, preserving existing elements |
-| `a.Free()` | Remove all elements (length becomes `0`) |
-| `a.Numof([dim])` | Number of elements (in pre-v11, `dim` is 1-based dimension index; optional for 1D) |
-| `a.Empty()` | Returns non-zero if length is `0` |
-| `a.PushBack(val)` / `a.PopBack()` | Append or remove the last element |
-| `a.Insert(idx, val)` / `a.Erase(idx)` | Insert or remove element at `idx` |
-| `a.Copy(dstIdx, src, srcIdx, len)` | Copy elements from another array |
-| `a.Fill(idx, len, val)` | Fill a range with `val` |
-| `a.Reverse()` | Reverse elements in place |
-| `a.Sort([cmp])` | Sort elements; optional comparator (`&cmp` in pre-v8 returning `int`, method/lambda returning `bool` in v8+ / `hll_func` in v11+) |
-| `a.SortBy(&S::field)` | `(pre-v11)` Sort an `array@S` by an `int`, `lint`, or `string` member of struct `S` |
-| `a.Find(begin, end, key, [cmp])` | `(pre-v11)` Find index of `key` in `[begin, end)` (in v11+, signature depends on `Array.hll`) |
+Common array methods include `Alloc(n, ...)`, `Realloc(n)`, `Free()`, `Numof([dim])`, `Empty()`, `PushBack(val)`, `PopBack()`, `Insert(idx, val)`, `Erase(idx)`, `Copy(dstIdx, src, srcIdx, len)`, `Fill(idx, len, val)`, `Reverse()`, `Sort([cmp])`, `SortBy(&S::field)`, and `Find(begin, end, key, [cmp])`. In pre-v11, these are VM built-ins; in v11+, they come from the project's `Array.hll` and available methods depend on that file.
 
 ---
 
@@ -436,7 +419,7 @@ int Add(int a, int b = 10, int c = 100)
 }
 ```
 
-* Omitting the return type defaults to `void`. Parameterless functions can be written `()` or `(void)`.
+* Omitting the return type defaults to `void`.
 * There are no top-level forward declarations (prototypes); functions can be called before their definition.
 * **Default arguments** must be constant expressions or `NULL`, and need not be trailing. Callers can omit trailing arguments or leave middle positions blank:
 
@@ -470,7 +453,7 @@ Prefixing a top-level function with `#` defines a scenario function (no return t
 }
 ```
 
-Scenario functions are entered via `jump` / `jumps` and cannot contain `return`. They are only usable with `jump`/`jumps` in AIN versions prior to v11.
+Scenario functions are entered via `jump` / `jumps` and cannot contain `return`. They are only usable with `jump`/`jumps`.
 
 ### Function Pointers: `functype` `(pre-v6.20)`
 
@@ -537,12 +520,12 @@ DG_Func<int, string, void> log = (int n, string s) => void {};
 ```
 
 * The return type is **required** (cannot be omitted).
-* Lambdas can be assigned to a `delegate`, passed to `Array.Sort`/`Array.Find` `(v8+)`, or passed to an `hll_func` parameter `(v11+)`.
+* Lambdas can be assigned to a `delegate`.
 * Inside non-static methods, lambdas can access `this` and class members `(v8+)`.
 * In **v11+**, lambdas also capture enclosing function parameters and local variables **by reference**. Modifying a captured variable inside a lambda modifies the original variable, and captured variables stay alive as long as the delegate holding the lambda exists.
 
 ```c
-// Local variable capture requires v11+; DG_Func requires v12+ (declare a delegate type in v11)
+// Local variable capture requires v11+; DG_Func requires v12+
 int Sum(ref array<int> nums)
 {
     int total = 0;
@@ -766,7 +749,7 @@ shapes.PushBack(r);
 
 ### Downcasting and `var`
 
-Cast an interface reference to a class `C` or another interface `J` using `e as C` or `e as J` (and upcast an implementing class `c` to an interface `I` with `c as I`). If the runtime type matches, it returns a `ref C` (or `ref J`) pointing to the same object; otherwise it returns `NULL`.
+`e as T` casts an interface reference to a class or interface `T`, or upcasts an implementing class to an interface `T`. If the runtime type matches, it returns a `ref T` pointing to the same object; otherwise it returns `NULL`.
 
 `var` declares a local reference variable initialized from an `as` cast of an interface reference (and **only** from such a cast):
 
