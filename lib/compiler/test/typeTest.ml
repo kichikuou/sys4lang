@@ -2078,13 +2078,17 @@ let%expect_test "var declarations and is patterns" =
     interface I { int Area(); };
     void f(ref I i) {
       var k = i as Kind;
+      var k2 = 1 as Kind;
     }
   |};
   [%expect
     {|
-    -:5:20-24: not a class or an interface
+    -:5:15-16: Type error: expected Kind; got ref I
         5 |       var k = i as Kind;
-                               ^^^^
+                          ^
+    -:6:11-25: not a class or an interface
+        6 |       var k2 = 1 as Kind;
+                      ^^^^^^^^^^^^^^
     |}]
 
 let%expect_test "interface types" =
@@ -2159,8 +2163,8 @@ let%expect_test "enum values" =
       string s = "%d" % c;
       s = c.String();
       s = c.NoSuch();
-      Color d = Color(n);
-      Put(Color(1));
+      Color d = n as Color;
+      Put(1 as Color);
       Put(Color::Red);
       d = Color::Parse("Red") ?? Color::Red;
       bool none = Color::Parse(1) === NULL;

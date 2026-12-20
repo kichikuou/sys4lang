@@ -340,8 +340,6 @@ let get_definition proj ~path pos =
           Option.first_some (called_function nodes)
             (Jaf.find_hll_function lib fun_name)
           |> Option.map ~f:(fun (f : Jaf.fundecl) -> f.loc)
-      | Jaf.ASTExpression { node = Cast (ty, _); _ } :: _ ->
-          type_location proj ty
       | Jaf.ASTType { ty; _ } :: _ -> type_location proj ty
       | Jaf.ASTStructDecl (Method d | Constructor d | Destructor d) :: _ ->
           Some (location_of_function proj d)
@@ -417,9 +415,7 @@ let symbol_at_nodes nodes =
           RefProperty (s_name, name))
   | Jaf.ASTExpression { node = MemberAddr (s_name, v); _ } :: _ ->
       Some (RefStructMember (s_name, v.name))
-  | Jaf.ASTExpression { node = Cast (ty, _); _ } :: _
-  | Jaf.ASTType { ty; _ } :: _ ->
-      type_symbol ty
+  | Jaf.ASTType { ty; _ } :: _ -> type_symbol ty
   | Jaf.ASTStructDecl (Method d | Constructor d | Destructor d) :: _ ->
       Some (RefFunction (Jaf.mangled_name d))
   | Jaf.ASTStructDecl (Property p) :: rest ->
@@ -488,7 +484,6 @@ class reference_collector target ~include_declaration =
       | MemberAddr (s, v), RefStructMember (ts, tm)
         when String.equal s ts && String.equal v.name tm ->
           self#add expr.loc
-      | Cast (ty, _), _ -> self#add_type_reference ty expr.loc
       | _ -> ());
       super#visit_expression expr
 

@@ -816,7 +816,7 @@ enum ns::Sign { Minus = -1, Zero, Plus };
 ```
 
 * Enum values must always be qualified (`Color::Red`).
-* Enums are integer types: they convert implicitly to and from `int`, work in `switch`/`case`, and can be explicitly cast with `Color(n)`.
+* Enums are integer types: they convert implicitly to and from `int`, work in `switch`/`case`, and can be explicitly cast with `n as Color`.
 
 ### Generated Enum Functions
 

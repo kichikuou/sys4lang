@@ -1401,6 +1401,7 @@ class jaf_compiler ctx debug_info =
           self#compile_lvalue a;
           self#write_instruction1 X_ICAST i;
           self#write_instruction0 POP
+      | (Int | Bool | EnumType _), EnumType _ -> self#compile_value a
       | _ -> compiler_bug "invalid as cast" (Some (ASTExpression e))
 
     (* --- assignments --- *)

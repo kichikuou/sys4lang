@@ -42,6 +42,6 @@ int Misc(int n, string t)
 	DG_Func<int, int> f = (int x) => int {
 		return x + 1;
 	};
-	return f(n) + Paint(EColor(n));
+	return f(n) + Paint(n as EColor);
 }
 

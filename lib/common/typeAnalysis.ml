@@ -75,7 +75,6 @@ class type_analyze_visitor ctx =
       self#check_readable expr
 
     method private visit_target (expr : expression) =
-      self#make_cast expr;
       (match expr.node with
       | Assign (_, lhs, rhs) ->
           self#visit_target lhs;
@@ -103,31 +102,6 @@ class type_analyze_visitor ctx =
       | Generic (e, _) -> self#visit_target e
       | _ -> super#visit_expression expr);
       self#type_expression expr
-
-    (* The type that the name [name] means in a cast "T(e)": an enum, or a
-       numeric type (from a template parameter). *)
-    method private cast_target name =
-      match name with
-      | "int" -> Some Int
-      | "float" -> Some Float
-      | "bool" -> Some Bool
-      | _ -> (
-          match Hashtbl.find ctx.enums name with
-          | Some e -> Some (EnumType (e.name, e.index))
-          | None -> None)
-
-    (* In AIN v12, "T(e)" is a cast if T is the name of a type and not the
-       name of a value. *)
-    method private make_cast (expr : expression) =
-      match expr.node with
-      | Call ({ node = Ident (name, UnresolvedIdent); _ }, [ Some arg ], _)
-        when ctx.version >= 1200 -> (
-          match resolve ctx self#envs name with
-          | UnresolvedName ->
-              Option.iter (self#cast_target name) ~f:(fun t ->
-                  expr.node <- Cast (t, arg))
-          | _ -> ())
-      | _ -> ()
 
     (* A property without a get accessor has no value. *)
     method private check_readable (expr : expression) =
@@ -1002,8 +976,12 @@ class type_analyze_visitor ctx =
               expr.ty <- ts.ty
           | IFace (_, i), Struct (name, _) when implements ctx name i ->
               expr.ty <- ts.ty
-          | (Struct _ | IFace _), _ -> type_error ts.ty (Some e) node
-          | _ -> compile_error "not a class or an interface" (ASTType ts))
+          | EnumType _, (Int | LongInt | Bool | EnumType _) -> expr.ty <- ts.ty
+          | (Struct _ | IFace _ | EnumType _), _ ->
+              type_error ts.ty (Some e) node
+          | _ ->
+              compile_error "not a class, an interface, or an enum" (ASTType ts)
+          )
       | Subscript (obj, i) -> (
           maybe_deref ctx obj;
           type_check ctx node Int i;

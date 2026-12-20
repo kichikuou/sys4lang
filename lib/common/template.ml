@@ -118,14 +118,8 @@ let rec copy_expr s (e : expression) : expression =
   let node =
     match e.node with
     | ( ConstInt _ | ConstFloat _ | ConstChar _ | ConstString _ | FuncAddr _
-      | MemberAddr _ | This | Null | ChainRoot ) as node ->
+      | MemberAddr _ | Ident _ | This | Null | ChainRoot ) as node ->
         node
-    | Ident (name, k) -> (
-        (* A type parameter as the name of a cast. A cast to "ref T" is the
-           cast to T. *)
-        match List.Assoc.find s name ~equal:String.equal with
-        | Some (Ref t | t) -> Ident (type_name t, k)
-        | None -> Ident (name, k))
     | Unary (op, a) -> Unary (op, expr a)
     | Binary (op, a, b) -> Binary (op, expr a, expr b)
     | Assign (op, a, b) -> Assign (op, expr a, expr b)
