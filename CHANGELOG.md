@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 - 2026-12-21
 - Added support for ain v11 (Beat Valkyrie Ixseal) and v12 (Rance X).
+- Added [sys4lang language manual](docs/language.md).
 - Compiler: The type of `this` is now a reference to the class. `this === x` and `this !== x` are accepted.
-- Compiler: Simplified `sys4c patch` to take patch `.jaf` files as positional arguments (`sys4c patch PROJECT FILE...`) and removed target-name selection, `--source`, and `--globals`.
+- Compiler: Simplified `sys4c patch` to take patch `.jaf` files as positional arguments. Target-name selection, `--source`, and `--globals` are removed.
 
 ## 0.10.0 - 2026-11-21
 - Compiler: Added `sys4c patch`, which compiles selected functions / types and appends them to an existing `.ain` file. See [docs/patch.md](docs/patch.md).

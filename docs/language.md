@@ -1,4 +1,4 @@
-# System 4 Language Manual
+# sys4lang Language Manual
 
 This manual describes the System 4 programming language (`.jaf`) as accepted by `sys4c` and produced by `sys4dc`.
 

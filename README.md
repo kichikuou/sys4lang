@@ -44,6 +44,8 @@ $ sys4dc -o src SengokuRance.ain
 
 Edit the decompiled source code with editor support. If you're using Visual Studio Code, you can install the [System4 language extension](https://marketplace.visualstudio.com/items?itemName=kichikuou.system4) to get features like diagnostics, hover, and jump to definition. The language server (`sys4lsp`) is used automatically by the extension.
 
+See [docs/language.md](docs/language.md) for the sys4lang language manual.
+
 ### 3. Compile
 
 Use `sys4c` to build the source files:
